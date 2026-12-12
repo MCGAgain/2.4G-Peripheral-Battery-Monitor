@@ -1,0 +1,65 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.0.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release-dmg:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag and version
+        id: meta
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Build, test, sign, and package DMG
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: bash scripts/build-dmg.sh
+
+      - name: Verify DMG & compute SHA256
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          DMG="dist/BatteryMonitor-${VERSION}-arm64.dmg"
+          hdiutil verify "$DMG"
+          codesign --verify --deep --strict build/BatteryMonitor.app
+          (cd dist && shasum -a 256 "BatteryMonitor-${VERSION}-arm64.dmg" > "BatteryMonitor-${VERSION}-arm64.dmg.sha256")
+          cat "dist/BatteryMonitor-${VERSION}-arm64.dmg.sha256"
+
+      - name: Publish GitHub Release via gh CLI
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          DMG="dist/BatteryMonitor-${VERSION}-arm64.dmg"
+          SHA="dist/BatteryMonitor-${VERSION}-arm64.dmg.sha256"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$DMG" "$SHA" --clobber
+          else
+            gh release create "$TAG" "$DMG" "$SHA" \
+              --title "BatteryMonitor ${TAG}" \
+              --generate-notes
+          fi

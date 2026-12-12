@@ -32,6 +32,17 @@ bash scripts/build-dmg.sh
 
 打包产物位于 `dist/BatteryMonitor-1.0.0-arm64.dmg`，双击打开后拖入 `Applications` 即可。
 
+### GitHub Actions 自动构建与发布 Release
+
+仓库已内置 [CI](.github/workflows/ci.yml) 与 [Release](.github/workflows/release.yml) 工作流：
+- 推送或提交 PR 到 `main` 时自动在 Apple Silicon macOS runner 上运行 `swift test` 并验证打包 `.dmg`。
+- 推送版本标签即可自动构建签名 `.dmg`、生成 `.sha256` 校验文件并通过 GitHub CLI (`gh release create`) 发布 Release：
+
+```bash
+git tag v1.0.0
+git push origin v1.0.0
+```
+
 ### 命令行快速探测本机接收器
 
 ```bash

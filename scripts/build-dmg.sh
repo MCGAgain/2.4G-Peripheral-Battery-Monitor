@@ -82,12 +82,22 @@ trap 'rm -rf "$STAGE_DIR"' EXIT
 cp -R "$APP_BUNDLE" "$STAGE_DIR/"
 ln -s /Applications "$STAGE_DIR/Applications"
 
-hdiutil create \
-    -volname "$APP_NAME" \
-    -srcfolder "$STAGE_DIR" \
-    -ov \
-    -format UDZO \
-    "$DMG_PATH"
+for attempt in 1 2 3; do
+    if hdiutil create \
+        -volname "$APP_NAME" \
+        -srcfolder "$STAGE_DIR" \
+        -ov \
+        -format UDZO \
+        "$DMG_PATH"; then
+        break
+    fi
+    if [[ "$attempt" -eq 3 ]]; then
+        echo "Error: hdiutil create failed after 3 attempts" >&2
+        exit 1
+    fi
+    echo "hdiutil busy, retrying ($attempt/3)..." >&2
+    sleep 2
+done
 
 echo "==> Done!"
 ls -lh "$DMG_PATH"

@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show Swift toolchain
+        run: swift --version
+
+      - name: Build, test, and package DMG
+        run: bash scripts/build-dmg.sh
+
+      - name: Verify DMG artifact
+        run: |
+          hdiutil verify dist/BatteryMonitor-1.0.0-arm64.dmg
+          codesign --verify --deep --strict build/BatteryMonitor.app
+
+      - name: Upload DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BatteryMonitor-arm64-dmg
+          path: dist/*.dmg
+          retention-days: 14
