@@ -124,4 +124,61 @@ final class PopoverAndIntegrationsTests: XCTestCase {
         XCTAssertFalse(AppRuntimeGuards.shouldTerminateAsDuplicate(bundleIdentifier: "io.github.batterymonitor.app", matchingProcessCount: 1))
         XCTAssertFalse(AppRuntimeGuards.shouldTerminateAsDuplicate(bundleIdentifier: nil, matchingProcessCount: 3))
     }
+
+    func testFloatingPanelDismissesOnCancelOperation() {
+        let store = makeIsolatedStore()
+        let vc = PopoverContentViewController(
+            store: store,
+            onRefresh: {},
+            onToggleLoginItem: { _ in true },
+            loginItemStatus: { (false, nil) },
+            onQuit: {}
+        )
+        let controller = FloatingPanelController(contentViewController: vc)
+        controller.showForTesting()
+        XCTAssertTrue(controller.isShown)
+        XCTAssertTrue(controller.activatesOnOpenForEscHandling)
+
+        controller.handleCancelOperation()
+        XCTAssertFalse(controller.isShown)
+    }
+
+    func testNotificationAuthCoordinatorCoalescesConcurrentRequests() {
+        var authRequestCount = 0
+        var pendingCompletion: ((Bool) -> Void)?
+        var deliveredTitles: [String] = []
+
+        let coordinator = NotificationAuthCoordinator(
+            requestAuthorization: { completion in
+                authRequestCount += 1
+                pendingCompletion = completion
+            },
+            deliver: { title, _ in
+                deliveredTitles.append(title)
+            }
+        )
+
+        // Startup pre-auth + immediate low-battery alert before auth callback completes
+        coordinator.prepareAuthorization()
+        coordinator.enqueue(title: "Akko Air 01 电量低", body: "剩余 20%")
+        coordinator.enqueue(title: "Mi Mouse 4 Pro 电量过低", body: "剩余 10%，建议更换电池")
+
+        XCTAssertEqual(authRequestCount, 1, "Concurrent startup + alert must trigger only ONE authorization prompt")
+        XCTAssertTrue(deliveredTitles.isEmpty)
+
+        // Simulate UNUserNotificationCenter firing completion on a background queue
+        let exp = expectation(description: "auth completion flushes queued alerts")
+        DispatchQueue.global().async {
+            pendingCompletion?(true)
+            DispatchQueue.main.async { exp.fulfill() }
+        }
+        wait(for: [exp], timeout: 2.0)
+
+        XCTAssertEqual(deliveredTitles, ["Akko Air 01 电量低", "Mi Mouse 4 Pro 电量过低"])
+
+        // Subsequent alerts deliver immediately without requesting authorization again
+        coordinator.enqueue(title: "Akko Air 01 电量过低", body: "剩余 10%，建议充电")
+        XCTAssertEqual(authRequestCount, 1)
+        XCTAssertEqual(deliveredTitles.count, 3)
+    }
 }

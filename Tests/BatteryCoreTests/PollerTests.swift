@@ -154,4 +154,31 @@ final class PollerTests: XCTestCase {
         XCTAssertGreaterThan(scanner.getScanCount(), countAfterPause)
         poller.stop()
     }
+
+    func testHotPlugWatcherSafeOffMainThreadLifecycleAndRapidRestart() {
+        let store = makeIsolatedStore()
+        let scanner = MockScanner()
+        let exp = expectation(description: "off-main lifecycle completes")
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            var poller: PeripheralPoller? = PeripheralPoller(
+                store: store,
+                scanner: scanner,
+                pollInterval: 60,
+                leeway: 1,
+                debounceInterval: 0,
+                enableHotPlugWatcher: true
+            )
+            poller?.start()
+            poller?.stop()
+            poller?.start()
+            XCTAssertTrue(poller?.usesSafeWeakHotPlugContext == true)
+            poller = nil // deinit off main thread must never leave dangling callback context
+            exp.fulfill()
+        }
+
+        wait(for: [exp], timeout: 3.0)
+        // Pump main runloop briefly so queued main-thread HID manager cleanup executes safely
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+    }
 }

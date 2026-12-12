@@ -1,8 +1,17 @@
 import Foundation
 import IOKit.hid
 
+private final class WeakPollerBox {
+    weak var poller: PeripheralPoller?
+
+    init(_ poller: PeripheralPoller) {
+        self.poller = poller
+    }
+}
+
 /// Orchestrates low-power coalesced polling and USB HID hot-plug detection for all registered drivers.
 public final class PeripheralPoller {
+    internal let usesSafeWeakHotPlugContext = true
     private let store: BatteryStore
     private let registry: DriverRegistry
     private let scanner: PeripheralScanner
@@ -23,6 +32,7 @@ public final class PeripheralPoller {
     private var resumeWorkItem: DispatchWorkItem?
 
     private var hidManager: IOHIDManager?
+    private var hidContextPtr: UnsafeMutableRawPointer?
 
     public init(
         store: BatteryStore,
@@ -183,22 +193,32 @@ public final class PeripheralPoller {
             guard let self else { return }
             self.stateLock.lock()
             let stillStarted = self.isStarted
+            let existingManager = self.hidManager
+            let existingCtx = self.hidContextPtr
+            self.hidManager = nil
+            self.hidContextPtr = nil
             self.stateLock.unlock()
+
+            if let existingManager {
+                Self.teardownHIDManager(existingManager, contextPtr: existingCtx)
+            }
             guard stillStarted else { return }
 
             let manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
             IOHIDManagerSetDeviceMatchingMultiple(manager, IOKitHIDHelpers.matchingDictionaries(for: criteria))
 
-            let ctx = Unmanaged.passUnretained(self).toOpaque()
+            let box = WeakPollerBox(self)
+            let ctx = Unmanaged.passRetained(box).toOpaque()
             IOHIDManagerRegisterDeviceMatchingCallback(manager, { context, _, _, _ in
                 guard let context else { return }
-                let poller = Unmanaged<PeripheralPoller>.fromOpaque(context).takeUnretainedValue()
-                poller.scheduleHotPlugRefresh()
+                let weakBox = Unmanaged<WeakPollerBox>.fromOpaque(context).takeUnretainedValue()
+                weakBox.poller?.scheduleHotPlugRefresh()
             }, ctx)
 
             IOHIDManagerRegisterDeviceRemovalCallback(manager, { context, _, _, device in
                 guard let context else { return }
-                let poller = Unmanaged<PeripheralPoller>.fromOpaque(context).takeUnretainedValue()
+                let weakBox = Unmanaged<WeakPollerBox>.fromOpaque(context).takeUnretainedValue()
+                guard let poller = weakBox.poller else { return }
                 if let vid = IOKitHIDHelpers.intProperty(device, kIOHIDVendorIDKey),
                    let pid = IOKitHIDHelpers.intProperty(device, kIOHIDProductIDKey) {
                     poller.store.markReceiverDisconnected(vendorID: vid, productID: pid)
@@ -209,8 +229,16 @@ public final class PeripheralPoller {
             IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeNone))
 
             self.stateLock.lock()
-            self.hidManager = manager
+            let stillActiveAfterOpen = self.isStarted
+            if stillActiveAfterOpen {
+                self.hidManager = manager
+                self.hidContextPtr = ctx
+            }
             self.stateLock.unlock()
+
+            if !stillActiveAfterOpen {
+                Self.teardownHIDManager(manager, contextPtr: ctx)
+            }
         }
 
         if Thread.isMainThread {
@@ -223,21 +251,30 @@ public final class PeripheralPoller {
     private func stopHotPlugWatcher() {
         stateLock.lock()
         let manager = hidManager
+        let ctx = hidContextPtr
         hidManager = nil
+        hidContextPtr = nil
         stateLock.unlock()
 
         guard let manager else { return }
         let cleanup = {
-            IOHIDManagerRegisterDeviceMatchingCallback(manager, nil, nil)
-            IOHIDManagerRegisterDeviceRemovalCallback(manager, nil, nil)
-            IOHIDManagerUnscheduleFromRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
-            IOHIDManagerClose(manager, IOOptionBits(kIOHIDOptionsTypeNone))
+            Self.teardownHIDManager(manager, contextPtr: ctx)
         }
 
         if Thread.isMainThread {
             cleanup()
         } else {
             DispatchQueue.main.async(execute: cleanup)
+        }
+    }
+
+    private static func teardownHIDManager(_ manager: IOHIDManager, contextPtr: UnsafeMutableRawPointer?) {
+        IOHIDManagerRegisterDeviceMatchingCallback(manager, nil, nil)
+        IOHIDManagerRegisterDeviceRemovalCallback(manager, nil, nil)
+        IOHIDManagerUnscheduleFromRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
+        IOHIDManagerClose(manager, IOOptionBits(kIOHIDOptionsTypeNone))
+        if let contextPtr {
+            Unmanaged<WeakPollerBox>.fromOpaque(contextPtr).release()
         }
     }
 

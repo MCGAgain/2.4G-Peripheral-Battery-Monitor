@@ -166,6 +166,13 @@ final class ProtocolDriverTests: XCTestCase {
         let asleepResults = driver.poll(info: info, session: asleepSession)
         XCTAssertEqual(asleepResults.count, 1)
         XCTAssertEqual(asleepResults[0].reading, .asleep)
+
+        // Awake zero-battery glitch [00 16 02 01 00] must return .ignored (NOT misclassify awake mouse as .asleep)
+        let glitchSession = MockHIDSession()
+        glitchSession.inputReply = [0x00, 0x16, 0x02, 0x01, 0x00, 0x00]
+        let glitchResults = driver.poll(info: info, session: glitchSession)
+        XCTAssertEqual(glitchResults.count, 1)
+        XCTAssertEqual(glitchResults[0].reading, .ignored)
     }
 
     func testDriverRegistryFindsCorrectDriver() {

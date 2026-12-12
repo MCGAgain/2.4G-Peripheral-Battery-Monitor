@@ -85,9 +85,7 @@ public struct XiaomiMouseDriver: HIDBatteryDriver {
             bytes.count >= 5 && bytes[1] == Self.batteryCommand
         }) {
             let parsed = Self.parseBatteryReport(reply)
-            if parsed != .ignored {
-                return [DriverPollResult(descriptor: descriptor, reading: parsed)]
-            }
+            return [DriverPollResult(descriptor: descriptor, reading: parsed)]
         }
 
         // Receiver is attached and accepted our output report, but the mouse did not reply in time (asleep).

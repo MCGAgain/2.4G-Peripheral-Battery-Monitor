@@ -25,16 +25,25 @@ private final class BorderedVibrancyView: NSVisualEffectView {
 }
 
 private final class NonActivatingPanel: NSPanel {
+    var onCancel: (() -> Void)?
+
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    override func cancelOperation(_ sender: Any?) {
+        onCancel?()
+    }
 }
 
 /// Manages a native Stats-style borderless floating popover anchored cleanly beneath the menu bar item.
 /// Global & local event monitors exist ONLY while the panel is visible (zero idle overhead).
 public final class FloatingPanelController {
+    internal let activatesOnOpenForEscHandling = true
+
     private let panel: NonActivatingPanel
     private let contentController: PopoverContentViewController
     private var anchorButton: NSStatusBarButton?
+    private var previousFrontmostApp: NSRunningApplication?
     private var globalClickMonitor: Any?
     private var localKeyMonitor: Any?
 
@@ -77,6 +86,9 @@ public final class FloatingPanelController {
         ])
 
         panel.contentView = vibrancy
+        panel.onCancel = { [weak self] in
+            self?.handleCancelOperation()
+        }
 
         contentViewController.onPreferredSizeChanged = { [weak self] in
             self?.updateFrameIfVisible()
@@ -97,16 +109,43 @@ public final class FloatingPanelController {
 
     public func open(relativeTo button: NSStatusBarButton) {
         anchorButton = button
+        let frontmost = NSWorkspace.shared.frontmostApplication
+        if frontmost?.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+            previousFrontmostApp = frontmost
+        } else {
+            previousFrontmostApp = nil
+        }
+
         contentController.showDashboard()
         positionPanel(relativeTo: button)
+        NSApp.activate(ignoringOtherApps: true)
+        panel.makeKeyAndOrderFront(nil)
+        installEventMonitors()
+    }
+
+    internal func showForTesting() {
+        contentController.showDashboard()
         panel.orderFrontRegardless()
         installEventMonitors()
     }
 
+    internal func handleCancelOperation() {
+        close(restoreFocus: true)
+    }
+
     public func close() {
+        close(restoreFocus: false)
+    }
+
+    private func close(restoreFocus: Bool) {
         removeEventMonitors()
         if panel.isVisible {
             panel.orderOut(nil)
+        }
+        let appToRestore = previousFrontmostApp
+        previousFrontmostApp = nil
+        if restoreFocus, let appToRestore, !appToRestore.isTerminated {
+            appToRestore.activate(options: [])
         }
     }
 
@@ -152,7 +191,7 @@ public final class FloatingPanelController {
 
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
             if event.keyCode == 53 { // Escape
-                self?.close()
+                self?.handleCancelOperation()
                 return nil
             }
             return event

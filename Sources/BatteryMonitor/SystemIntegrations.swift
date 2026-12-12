@@ -5,8 +5,7 @@ import ServiceManagement
 import UserNotifications
 
 final class SystemIntegrations: NSObject, UNUserNotificationCenterDelegate {
-    private var notificationAuthorized = false
-    private var notificationCenterReady = false
+    private var notificationCoordinator: NotificationAuthCoordinator?
     private var workspaceObservers: [NSObjectProtocol] = []
     private var distributedObservers: [NSObjectProtocol] = []
 
@@ -43,43 +42,44 @@ final class SystemIntegrations: NSObject, UNUserNotificationCenterDelegate {
         }
         let center = UNUserNotificationCenter.current()
         center.delegate = self
-        notificationCenterReady = true
-        center.requestAuthorization(options: [.alert, .sound]) { [weak self] granted, _ in
-            self?.notificationAuthorized = granted
-        }
+
+        let coordinator = NotificationAuthCoordinator(
+            requestAuthorization: { completion in
+                center.getNotificationSettings { settings in
+                    switch settings.authorizationStatus {
+                    case .authorized, .provisional:
+                        completion(true)
+                    case .denied:
+                        completion(false)
+                    case .notDetermined:
+                        center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
+                            completion(granted)
+                        }
+                    @unknown default:
+                        completion(false)
+                    }
+                }
+            },
+            deliver: { title, body in
+                let content = UNMutableNotificationContent()
+                content.title = title
+                content.body = body
+                content.sound = .default
+
+                let request = UNNotificationRequest(
+                    identifier: "low-battery-\(UUID().uuidString)",
+                    content: content,
+                    trigger: nil
+                )
+                center.add(request, withCompletionHandler: nil)
+            }
+        )
+        notificationCoordinator = coordinator
+        coordinator.prepareAuthorization()
     }
 
     func postLowBatteryAlert(_ alert: LowBatteryAlert) {
-        guard notificationCenterReady,
-              AppRuntimeGuards.canUseUserNotifications(bundleURL: Bundle.main.bundleURL) else {
-            return
-        }
-        let center = UNUserNotificationCenter.current()
-
-        let deliver = {
-            let content = UNMutableNotificationContent()
-            content.title = alert.title
-            content.body = alert.body
-            content.sound = .default
-
-            let request = UNNotificationRequest(
-                identifier: "low-battery-\(alert.deviceID)-\(alert.tier)",
-                content: content,
-                trigger: nil
-            )
-            center.add(request, withCompletionHandler: nil)
-        }
-
-        if notificationAuthorized {
-            deliver()
-        } else {
-            center.requestAuthorization(options: [.alert, .sound]) { [weak self] granted, _ in
-                self?.notificationAuthorized = granted
-                if granted {
-                    deliver()
-                }
-            }
-        }
+        notificationCoordinator?.enqueue(title: alert.title, body: alert.body)
     }
 
     func userNotificationCenter(
