@@ -3,6 +3,7 @@ import Foundation
 public struct DriverRegistry: Sendable {
     public static let `default` = DriverRegistry(drivers: [
         RongyuanDriver(),
+        RongyuanWiredDriver(),
         XiaomiMouseDriver(),
     ])
 

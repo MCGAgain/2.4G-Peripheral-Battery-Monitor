@@ -204,65 +204,99 @@ final class StateAndAlertsTests: XCTestCase {
         XCTAssertEqual(history.last?.timestamp, base.addingTimeInterval(59 * 600))
     }
 
-    func testRechargeableChargingInferenceEntersOnPlus2PercentAndExitsOnDropOrStall() {
+    func test24GBatteryRiseDoesNotInferChargingAndWiredUSBCorrelatesSeamlessly() {
         let defaults = makeIsolatedDefaults()
         let store = BatteryStore(defaults: defaults)
         let t0 = Date(timeIntervalSince1970: 1_700_000_000)
 
-        // Baseline 60%
+        let wiredKeyboard = DeviceDescriptor(
+            id: "rongyuan-wired:38ee:0005:kb",
+            name: "Akko Air 01",
+            kind: .keyboard,
+            powerSource: .rechargeable,
+            vendorID: 0x38EE,
+            productID: 0x0005,
+            transportLabel: "USB 有线"
+        )
+
+        // 1. 2.4G mode rising 60% -> 65% must NOT infer charging (2.4G charging heuristic removed)
         store.applyPollResults(
             [DriverPollResult(descriptor: keyboard, reading: .online(level: 60))],
             attachedReceiverKeys: [keyboard.receiverKey],
             at: t0
         )
-        XCTAssertEqual(store.snapshot(for: keyboard.id)?.isCharging, false)
-
-        // +1% jitter (60 -> 61) does NOT trigger charging
         store.applyPollResults(
-            [DriverPollResult(descriptor: keyboard, reading: .online(level: 61))],
+            [DriverPollResult(descriptor: keyboard, reading: .online(level: 65))],
             attachedReceiverKeys: [keyboard.receiverKey],
             at: t0.addingTimeInterval(60)
         )
         XCTAssertEqual(store.snapshot(for: keyboard.id)?.isCharging, false)
+        XCTAssertEqual(store.snapshot(for: keyboard.id)?.isWired, false)
+        XCTAssertEqual(store.snapshot(for: keyboard.id)?.localizedStatusLabel, "2.4G · 在线")
 
-        // Real rise >= +2% above baseline (60 -> 65) enters charging
+        // 2. Flip keyboard switch to USB wired: dongle reports asleep + 0x38EE:0x0005 enumerates
         store.applyPollResults(
-            [DriverPollResult(descriptor: keyboard, reading: .online(level: 65))],
-            attachedReceiverKeys: [keyboard.receiverKey],
+            [
+                DriverPollResult(descriptor: keyboard, reading: .asleep),
+                DriverPollResult(descriptor: wiredKeyboard, reading: .wiredCharging(level: nil)),
+            ],
+            attachedReceiverKeys: [keyboard.receiverKey, wiredKeyboard.receiverKey],
             at: t0.addingTimeInterval(120)
         )
+        // Must correlate into ONE single device card (no duplicate Akko Air 01!)
+        XCTAssertEqual(store.devices.count, 1)
+        let wiredSnap = store.snapshot(for: keyboard.id)
+        XCTAssertEqual(wiredSnap?.state, .online)
+        XCTAssertEqual(wiredSnap?.isWired, true)
+        XCTAssertEqual(wiredSnap?.isCharging, true)
+        XCTAssertNil(wiredSnap?.level)
+        XCTAssertEqual(wiredSnap?.localizedStatusLabel, "USB 有线 · 充电中")
+
+        // 3. Fast 30s 2.4G dongle poll reporting .asleep must NOT clobber active USB wired charging
+        store.applyDeviceUpdates(
+            [DriverPollResult(descriptor: keyboard, reading: .asleep)],
+            at: t0.addingTimeInterval(150)
+        )
+        XCTAssertEqual(store.snapshot(for: keyboard.id)?.state, .online)
+        XCTAssertEqual(store.snapshot(for: keyboard.id)?.isWired, true)
         XCTAssertEqual(store.snapshot(for: keyboard.id)?.isCharging, true)
 
-        // Continues rising (65 -> 68) stays charging
-        store.applyPollResults(
-            [DriverPollResult(descriptor: keyboard, reading: .online(level: 68))],
-            attachedReceiverKeys: [keyboard.receiverKey],
-            at: t0.addingTimeInterval(300)
-        )
-        XCTAssertEqual(store.snapshot(for: keyboard.id)?.isCharging, true)
+        // 4. Flip keyboard back to 2.4G: wired USB detaches immediately -> clears charging & restores cached 65%
+        store.markReceiverDisconnected(vendorID: 0x38EE, productID: 0x0005)
+        let afterUnplug = store.snapshot(for: keyboard.id)
+        XCTAssertEqual(afterUnplug?.isWired, false)
+        XCTAssertEqual(afterUnplug?.isCharging, false)
+        XCTAssertEqual(afterUnplug?.level, 65)
 
-        // Unplugging cable: level stalls for >= 15 min -> exits charging
-        store.applyPollResults(
-            [DriverPollResult(descriptor: keyboard, reading: .online(level: 68))],
-            attachedReceiverKeys: [keyboard.receiverKey],
-            at: t0.addingTimeInterval(300 + 15 * 60)
+        // 5. Fresh 2.4G poll brings back charged level 92%
+        store.applyDeviceUpdates(
+            [DriverPollResult(descriptor: keyboard, reading: .online(level: 92))],
+            at: t0.addingTimeInterval(160)
         )
+        XCTAssertEqual(store.snapshot(for: keyboard.id)?.state, .online)
+        XCTAssertEqual(store.snapshot(for: keyboard.id)?.isWired, false)
         XCTAssertEqual(store.snapshot(for: keyboard.id)?.isCharging, false)
+        XCTAssertEqual(store.snapshot(for: keyboard.id)?.level, 92)
+    }
 
-        // Re-enters charging on +3% rise (68 -> 71), then exits immediately on 1% drop (71 -> 70)
-        store.applyPollResults(
-            [DriverPollResult(descriptor: keyboard, reading: .online(level: 71))],
-            attachedReceiverKeys: [keyboard.receiverKey],
-            at: t0.addingTimeInterval(300 + 16 * 60)
+    func testStandaloneWiredKeyboardWithoutMatchingWirelessDeviceIsIgnored() {
+        let defaults = makeIsolatedDefaults()
+        let store = BatteryStore(defaults: defaults)
+        let wiredOnly = DeviceDescriptor(
+            id: "rongyuan-wired:38ee:0009:kb",
+            name: "Akko Wired",
+            kind: .keyboard,
+            powerSource: .rechargeable,
+            vendorID: 0x38EE,
+            productID: 0x0009,
+            transportLabel: "USB 有线"
         )
-        XCTAssertEqual(store.snapshot(for: keyboard.id)?.isCharging, true)
-
         store.applyPollResults(
-            [DriverPollResult(descriptor: keyboard, reading: .online(level: 70))],
-            attachedReceiverKeys: [keyboard.receiverKey],
-            at: t0.addingTimeInterval(300 + 17 * 60)
+            [DriverPollResult(descriptor: wiredOnly, reading: .wiredCharging(level: nil))],
+            attachedReceiverKeys: [wiredOnly.receiverKey],
+            at: Date()
         )
-        XCTAssertEqual(store.snapshot(for: keyboard.id)?.isCharging, false)
+        XCTAssertTrue(store.devices.isEmpty, "Purely wired keyboards without a paired 2.4G wireless device must not clutter the battery list")
     }
 
     func testReplaceableBatteryJumpTriggersReplacementEventAndResetsHistory() {

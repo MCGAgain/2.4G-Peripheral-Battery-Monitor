@@ -235,5 +235,45 @@ final class ProtocolDriverTests: XCTestCase {
         XCTAssertEqual(registry.driver(for: akkoInfo)?.driverID, "rongyuan")
         XCTAssertEqual(registry.driver(for: xiaomiInfo)?.driverID, "xiaomi-mouse")
         XCTAssertNil(registry.driver(for: unknownInfo))
+
+        let akkoWiredInfo = HIDInterfaceInfo(
+            vendorID: 0x38EE, productID: 0x0005, usagePage: 0xFFFF, usage: 0x0002,
+            productName: "Akko Keyboard",
+            maxFeatureReportSize: 64, maxInputReportSize: 0, maxOutputReportSize: 0
+        )
+        XCTAssertEqual(registry.driver(for: akkoWiredInfo)?.driverID, "rongyuan-wired")
+    }
+
+    func testRongyuanWiredDriverMatchesAndIdentifiesAkkoAir01WithoutOverlap() {
+        let wiredDriver = RongyuanWiredDriver()
+        XCTAssertFalse(wiredDriver.prefersFastDongleStatusCheck)
+        XCTAssertFalse(wiredDriver.supportsUnsolicitedInputEvents)
+        XCTAssertTrue(
+            Set(RongyuanDriver.receiverIDs).isDisjoint(with: Set(RongyuanWiredDriver.wiredKeyboardIDs)),
+            "Wired keyboard VID/PIDs must never overlap with 2.4G dongle VID/PIDs"
+        )
+
+        let info = HIDInterfaceInfo(
+            vendorID: 0x38EE,
+            productID: 0x0005,
+            usagePage: 0xFFFF,
+            usage: 0x0002,
+            productName: "Akko Keyboard",
+            maxFeatureReportSize: 64,
+            maxInputReportSize: 0,
+            maxOutputReportSize: 0
+        )
+        XCTAssertTrue(wiredDriver.matches(info))
+
+        let session = MockHIDSession()
+        // Live verified 0x8F response from Akko Air 01 wired: 8F AA 0F 00 00 00 00 07 01 ...
+        session.featureReplies = [[0x8F, 0xAA, 0x0F, 0x00, 0x00, 0x00, 0x00, 0x07, 0x01]]
+        let results = wiredDriver.poll(info: info, session: session)
+        XCTAssertEqual(results.count, 1)
+        XCTAssertEqual(results[0].descriptor.name, "Akko Air 01")
+        XCTAssertEqual(results[0].descriptor.kind, .keyboard)
+        XCTAssertEqual(results[0].descriptor.vendorID, 0x38EE)
+        XCTAssertEqual(results[0].descriptor.productID, 0x0005)
+        XCTAssertEqual(results[0].reading, .wiredCharging(level: nil))
     }
 }

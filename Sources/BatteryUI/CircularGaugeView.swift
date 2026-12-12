@@ -10,6 +10,7 @@ public final class CircularGaugeView: NSView {
     private var level: Int?
     private var state: ConnectionState = .disconnected
     private var isCharging: Bool = false
+    private var isWired: Bool = false
     private var animationsEnabled: Bool = false
 
     private let pulseLayer = CAShapeLayer()
@@ -39,11 +40,12 @@ public final class CircularGaugeView: NSView {
         stopAllAnimations()
     }
 
-    public func update(level: Int?, state: ConnectionState, isCharging: Bool = false) {
-        let changed = (self.level != level || self.state != state || self.isCharging != isCharging)
+    public func update(level: Int?, state: ConnectionState, isCharging: Bool = false, isWired: Bool = false) {
+        let changed = (self.level != level || self.state != state || self.isCharging != isCharging || self.isWired != isWired)
         self.level = level
         self.state = state
         self.isCharging = isCharging
+        self.isWired = isWired
         if changed {
             needsDisplay = true
         }
@@ -147,7 +149,8 @@ public final class CircularGaugeView: NSView {
         let radius = min(bounds.width, bounds.height) / 2.0 - lineWidth
         guard radius > 4 else { return }
 
-        let displayLevel = max(1, min(100, displayedLevelOverride ?? level ?? 0))
+        let rawLevel = displayedLevelOverride ?? level
+        let displayLevel = max(1, min(100, rawLevel ?? 100))
         let fraction = CGFloat(displayLevel) / 100.0
         let startAngle = CGFloat.pi / 2.0
         let endAngle = startAngle - (.pi * 2.0 * fraction)
@@ -187,7 +190,9 @@ public final class CircularGaugeView: NSView {
         let lineWidth: CGFloat = 4.5
         let radius = min(bounds.width, bounds.height) / 2.0 - lineWidth
         let groupAlpha: CGFloat = (state == .online) ? 1.0 : 0.42
+        let showCharging = (state == .online && isCharging)
         let displayLevel: Int? = (state == .disconnected) ? nil : (displayedLevelOverride ?? level)
+        let arcLevel: Int? = displayLevel ?? (showCharging ? 100 : nil)
 
         // Track ring
         ctx.saveGState()
@@ -197,8 +202,8 @@ public final class CircularGaugeView: NSView {
         ctx.strokePath()
 
         // Progress arc (clockwise from 12 o'clock)
-        if let displayLevel, displayLevel > 0 {
-            let fraction = CGFloat(min(100, max(0, displayLevel))) / 100.0
+        if let arcLevel, arcLevel > 0 {
+            let fraction = CGFloat(min(100, max(0, arcLevel))) / 100.0
             let startAngle = CGFloat.pi / 2.0
             let endAngle = startAngle - (.pi * 2.0 * fraction)
             ctx.setStrokeColor(NSColor.labelColor.withAlphaComponent(groupAlpha).cgColor)
@@ -209,10 +214,16 @@ public final class CircularGaugeView: NSView {
         }
         ctx.restoreGState()
 
-        // Centered tabular percentage text (+ subtle monochrome bolt above when charging)
-        let showCharging = (state == .online && isCharging)
-        let label = displayLevel.map { "\($0)%" } ?? "--"
-        let font = NSFont.monospacedDigitSystemFont(ofSize: showCharging ? 13.0 : 14.5, weight: .semibold)
+        // Centered tabular percentage or "USB" label (+ subtle monochrome bolt above when charging)
+        let label: String
+        if let displayLevel {
+            label = "\(displayLevel)%"
+        } else if showCharging {
+            label = isWired ? "USB" : "充电"
+        } else {
+            label = "--"
+        }
+        let font = NSFont.monospacedDigitSystemFont(ofSize: showCharging ? 12.5 : 14.5, weight: .semibold)
         let attrs: [NSAttributedString.Key: Any] = [
             .font: font,
             .foregroundColor: NSColor.labelColor.withAlphaComponent(groupAlpha),

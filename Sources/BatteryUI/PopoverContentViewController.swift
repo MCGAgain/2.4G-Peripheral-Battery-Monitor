@@ -388,6 +388,8 @@ public final class PopoverContentViewController: NSViewController {
             let valueText: String
             if device.state == .disconnected {
                 valueText = "未连接"
+            } else if device.state == .online && device.isWired {
+                valueText = "USB 有线 · \(device.descriptor.usbIdentifier)"
             } else {
                 valueText = "\(device.descriptor.transportLabel) · \(device.descriptor.usbIdentifier)"
             }
@@ -457,7 +459,12 @@ public final class PopoverContentViewController: NSViewController {
         stack.translatesAutoresizingMaskIntoConstraints = false
 
         let gauge = CircularGaugeView()
-        gauge.update(level: snapshot.level, state: snapshot.state, isCharging: snapshot.isCharging)
+        gauge.update(
+            level: snapshot.level,
+            state: snapshot.state,
+            isCharging: snapshot.isCharging,
+            isWired: snapshot.isWired
+        )
         gauge.setAnimationsActive(isPopoverVisible)
         gaugesByDeviceID[snapshot.descriptor.id] = gauge
 

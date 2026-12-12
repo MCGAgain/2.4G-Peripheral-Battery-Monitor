@@ -462,8 +462,13 @@ public final class PeripheralPoller {
         listener?.stop()
         if let vid = IOKitHIDHelpers.intProperty(device, kIOHIDVendorIDKey),
            let pid = IOKitHIDHelpers.intProperty(device, kIOHIDProductIDKey) {
-            store.markReceiverDisconnected(vendorID: vid, productID: pid)
+            let detachedWiredCharging = store.markReceiverDisconnected(vendorID: vid, productID: pid)
             syncAsleepWakeTimer()
+            if detachedWiredCharging {
+                // Switching keyboard from USB wired back to 2.4G reconnects RF within ~1s;
+                // trigger a prompt refresh so the fresh post-charge battery % appears immediately.
+                scheduleHotPlugRefresh(delay: 1.0)
+            }
         }
     }
 
@@ -546,7 +551,7 @@ public final class PeripheralPoller {
         }
     }
 
-    private func scheduleHotPlugRefresh() {
+    private func scheduleHotPlugRefresh(delay: TimeInterval = 0.3) {
         stateLock.lock()
         guard isStarted, !isPaused else {
             stateLock.unlock()
@@ -559,6 +564,6 @@ public final class PeripheralPoller {
         hotPlugWorkItem = work
         stateLock.unlock()
 
-        pollQueue.asyncAfter(deadline: .now() + 0.6, execute: work)
+        pollQueue.asyncAfter(deadline: .now() + max(0, delay), execute: work)
     }
 }

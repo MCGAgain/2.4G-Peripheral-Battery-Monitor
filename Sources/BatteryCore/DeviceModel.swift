@@ -112,6 +112,7 @@ public struct DeviceSnapshot: Equatable, Sendable {
     public let history: [BatterySample]
     public let showInMenuBar: Bool
     public let isCharging: Bool
+    public let isWired: Bool
 
     public init(
         descriptor: DeviceDescriptor,
@@ -120,7 +121,8 @@ public struct DeviceSnapshot: Equatable, Sendable {
         lastUpdated: Date?,
         history: [BatterySample],
         showInMenuBar: Bool = true,
-        isCharging: Bool = false
+        isCharging: Bool = false,
+        isWired: Bool = false
     ) {
         self.descriptor = descriptor
         self.state = state
@@ -129,11 +131,12 @@ public struct DeviceSnapshot: Equatable, Sendable {
         self.history = history
         self.showInMenuBar = showInMenuBar
         self.isCharging = isCharging
+        self.isWired = isWired
     }
 
     public var localizedStatusLabel: String {
         if state == .online && isCharging {
-            return "2.4G · 充电中"
+            return isWired ? "USB 有线 · 充电中" : "2.4G · 充电中"
         }
         return state.localizedStatus
     }
@@ -156,6 +159,7 @@ public enum MenuBarLayout: String, Codable, CaseIterable, Sendable {
 public enum HIDReadingResult: Equatable, Sendable {
     case online(level: Int)
     case onlinePendingLevel
+    case wiredCharging(level: Int?)
     case asleep
     case notReady
     case ignored

@@ -8,13 +8,22 @@ public struct MenuBarItemRenderKey: Equatable, Sendable {
     public let level: Int?
     public let state: ConnectionState
     public let isCharging: Bool
+    public let isWired: Bool
 
-    public init(id: String, kind: PeripheralKind, level: Int?, state: ConnectionState, isCharging: Bool = false) {
+    public init(
+        id: String,
+        kind: PeripheralKind,
+        level: Int?,
+        state: ConnectionState,
+        isCharging: Bool = false,
+        isWired: Bool = false
+    ) {
         self.id = id
         self.kind = kind
         self.level = level
         self.state = state
         self.isCharging = isCharging
+        self.isWired = isWired
     }
 }
 
@@ -41,7 +50,8 @@ public enum MenuBarRenderer {
                     kind: snap.descriptor.kind,
                     level: snap.state == .disconnected ? nil : snap.level,
                     state: snap.state,
-                    isCharging: snap.state == .online && snap.isCharging
+                    isCharging: snap.state == .online && snap.isCharging,
+                    isWired: snap.state == .online && snap.isWired
                 )
             },
             layout: layout
@@ -128,7 +138,7 @@ public enum MenuBarRenderer {
             for (idx, snap) in devices.enumerated() {
                 let alpha = groupAlpha(for: snap)
                 let center = CGPoint(x: x + ringDiameter / 2, y: cy)
-                let displayLevel = effectiveLevel(for: snap, overrideLevels: overrideLevels)
+                let displayLevel = ringLevel(for: snap, overrideLevels: overrideLevels)
 
                 drawRing(
                     in: ctx,
@@ -204,7 +214,7 @@ public enum MenuBarRenderer {
                 for (rowIdx, snap) in pair.enumerated() {
                     let cy = rowYs[rowIdx]
                     let alpha = groupAlpha(for: snap)
-                    let displayLevel = effectiveLevel(for: snap, overrideLevels: overrideLevels)
+                    let displayLevel = ringLevel(for: snap, overrideLevels: overrideLevels)
 
                     if snap.state == .online && snap.isCharging {
                         drawChargingBolt(in: ctx, center: CGPoint(x: colX + 3.4, y: cy), height: 7.0, alpha: alpha)
@@ -271,9 +281,11 @@ public enum MenuBarRenderer {
 
             for snap in devices {
                 let alpha = groupAlpha(for: snap)
-                let displayLevel = effectiveLevel(for: snap, overrideLevels: overrideLevels)
+                let rawLevel = effectiveLevel(for: snap, overrideLevels: overrideLevels)
+                let showBoltInRing = (snap.state == .online && snap.isCharging && rawLevel == nil)
+                let displayLevel = ringLevel(for: snap, overrideLevels: overrideLevels)
 
-                if snap.state == .online && snap.isCharging {
+                if snap.state == .online && snap.isCharging && !showBoltInRing {
                     drawChargingBolt(in: ctx, center: CGPoint(x: x + 3.6, y: cy), height: 8.4, alpha: alpha)
                 } else {
                     drawText(
@@ -295,21 +307,25 @@ public enum MenuBarRenderer {
                     groupAlpha: alpha
                 )
 
-                let digitString: String
-                let digitFontSize: CGFloat
-                if let level = displayLevel {
-                    digitString = "\(level)"
-                    digitFontSize = (level >= 100) ? 6.1 : 7.5
+                if showBoltInRing {
+                    drawChargingBolt(in: ctx, center: center, height: 8.6, alpha: alpha)
                 } else {
-                    digitString = "--"
-                    digitFontSize = 7.2
+                    let digitString: String
+                    let digitFontSize: CGFloat
+                    if let level = rawLevel {
+                        digitString = "\(level)"
+                        digitFontSize = (level >= 100) ? 6.1 : 7.5
+                    } else {
+                        digitString = "--"
+                        digitFontSize = 7.2
+                    }
+                    drawTextCentered(
+                        digitString,
+                        font: .monospacedDigitSystemFont(ofSize: digitFontSize, weight: .semibold),
+                        alpha: alpha,
+                        center: center
+                    )
                 }
-                drawTextCentered(
-                    digitString,
-                    font: .monospacedDigitSystemFont(ofSize: digitFontSize, weight: .semibold),
-                    alpha: alpha,
-                    center: center
-                )
 
                 x += itemWidth + itemGap
             }
@@ -326,6 +342,16 @@ public enum MenuBarRenderer {
         return overrideLevels[snapshot.descriptor.id] ?? snapshot.level
     }
 
+    private static func ringLevel(for snapshot: DeviceSnapshot, overrideLevels: [String: Int]) -> Int? {
+        if let level = effectiveLevel(for: snapshot, overrideLevels: overrideLevels) {
+            return level
+        }
+        if snapshot.state == .online && snapshot.isCharging {
+            return 100
+        }
+        return nil
+    }
+
     private static func groupAlpha(for snapshot: DeviceSnapshot) -> CGFloat {
         switch snapshot.state {
         case .online:
@@ -336,10 +362,13 @@ public enum MenuBarRenderer {
     }
 
     private static func percentageLabel(for snapshot: DeviceSnapshot, overrideLevels: [String: Int]) -> String {
-        guard let level = effectiveLevel(for: snapshot, overrideLevels: overrideLevels) else {
-            return "--"
+        if let level = effectiveLevel(for: snapshot, overrideLevels: overrideLevels) {
+            return "\(level)%"
         }
-        return "\(level)%"
+        if snapshot.state == .online && snapshot.isCharging {
+            return snapshot.isWired ? "USB" : "⚡"
+        }
+        return "--"
     }
 
     private static func drawChargingBolt(in ctx: CGContext, center: CGPoint, height: CGFloat, alpha: CGFloat) {

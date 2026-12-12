@@ -15,25 +15,35 @@ public final class BatteryStore {
         var lastUpdated: Date?
         var history: [BatterySample]
         var showInMenuBar: Bool
-        var isCharging: Bool = false
-        var chargingBaselineLevel: Int? = nil
-        var lastChargeRiseAt: Date? = nil
+        var wiredReceiverKey: String? = nil
+        var wiredLevel: Int? = nil
 
         var snapshot: DeviceSnapshot {
-            DeviceSnapshot(
+            if wiredReceiverKey != nil {
+                return DeviceSnapshot(
+                    descriptor: descriptor,
+                    state: .online,
+                    level: wiredLevel,
+                    lastUpdated: lastUpdated,
+                    history: history,
+                    showInMenuBar: showInMenuBar,
+                    isCharging: true,
+                    isWired: true
+                )
+            }
+            return DeviceSnapshot(
                 descriptor: descriptor,
                 state: state,
                 level: level,
                 lastUpdated: lastUpdated,
                 history: history,
                 showInMenuBar: showInMenuBar,
-                isCharging: isCharging
+                isCharging: false,
+                isWired: false
             )
         }
     }
 
-    public static let chargingMinRise: Int = 2
-    public static let chargingStallTimeout: TimeInterval = 15 * 60
     public static let batterySwapMinJump: Int = 15
 
     private enum Keys {
@@ -153,11 +163,25 @@ public final class BatteryStore {
         var didChange = false
 
         lock.lock()
-        for item in results {
+        let wirelessItems = results.filter {
+            if case .wiredCharging = $0.reading { return false }
+            return true
+        }
+        let wiredItems = results.filter {
+            if case .wiredCharging = $0.reading { return true }
+            return false
+        }
+
+        for item in wirelessItems {
             let (changed, alert, swap) = applySingleItemLocked(item, at: date)
             if changed { didChange = true }
             if let alert { pendingAlerts.append(alert) }
             if let swap { pendingSwaps.append(swap) }
+        }
+        for item in wiredItems {
+            if applyWiredChargingLocked(item, at: date) {
+                didChange = true
+            }
         }
         if didChange {
             saveCachedDevicesLocked()
@@ -186,8 +210,18 @@ public final class BatteryStore {
 
         lock.lock()
         var reportedIDs = Set<String>()
+        var activeWiredKeys = Set<String>()
 
-        for item in results {
+        let wirelessItems = results.filter {
+            if case .wiredCharging = $0.reading { return false }
+            return true
+        }
+        let wiredItems = results.filter {
+            if case .wiredCharging = $0.reading { return true }
+            return false
+        }
+
+        for item in wirelessItems {
             reportedIDs.insert(item.descriptor.id)
             let (changed, alert, swap) = applySingleItemLocked(item, at: date)
             if changed { didChange = true }
@@ -195,23 +229,32 @@ public final class BatteryStore {
             if let swap { pendingSwaps.append(swap) }
         }
 
+        for item in wiredItems {
+            activeWiredKeys.insert(item.descriptor.receiverKey)
+            if applyWiredChargingLocked(item, at: date) {
+                didChange = true
+            }
+        }
+
         // Reconcile existing devices not directly returned in this poll pass.
-        for (id, var record) in records where !reportedIDs.contains(id) {
+        for (id, var record) in records {
             let before = record.snapshot
-            if attachedReceiverKeys.contains(record.descriptor.receiverKey) {
-                // Receiver is still plugged in, but device slot didn't report online -> asleep (preserve level).
-                if record.state != .asleep {
-                    record.state = .asleep
+            if !reportedIDs.contains(id) {
+                if attachedReceiverKeys.contains(record.descriptor.receiverKey) {
+                    // Receiver is still plugged in, but device slot didn't report online -> asleep (preserve level).
+                    if record.state != .asleep {
+                        record.state = .asleep
+                    }
+                } else {
+                    // Receiver physically unplugged -> disconnected with no live reading.
+                    record.state = .disconnected
+                    record.level = nil
                 }
-                record.isCharging = false
-                record.lastChargeRiseAt = nil
-            } else {
-                // Receiver physically unplugged -> disconnected with no live reading.
-                record.state = .disconnected
-                record.level = nil
-                record.isCharging = false
-                record.chargingBaselineLevel = nil
-                record.lastChargeRiseAt = nil
+            }
+            if let wiredKey = record.wiredReceiverKey,
+               !activeWiredKeys.contains(wiredKey) && !attachedReceiverKeys.contains(wiredKey) {
+                record.wiredReceiverKey = nil
+                record.wiredLevel = nil
             }
             if record.snapshot != before {
                 didChange = true
@@ -262,8 +305,6 @@ public final class BatteryStore {
             record.lastUpdated = date
 
             if desc.powerSource == .replaceableBattery {
-                record.isCharging = false
-                record.lastChargeRiseAt = nil
                 if let prev = previousLevel, level - prev >= Self.batterySwapMinJump {
                     // Fresh dry-cell battery detected: reset history and alert state cleanly.
                     record.history = [BatterySample(timestamp: date, level: level)]
@@ -278,35 +319,6 @@ public final class BatteryStore {
                     appendHistoryIfNeeded(&record.history, level: level, at: date)
                 }
             } else {
-                // Rechargeable device: infer charging when level rises >= +2% above baseline;
-                // exit charging on >= 1% drop or 15 minutes without any increase.
-                if record.isCharging {
-                    if let prev = previousLevel, level < prev {
-                        record.isCharging = false
-                        record.chargingBaselineLevel = level
-                        record.lastChargeRiseAt = nil
-                    } else if let prev = previousLevel, level > prev {
-                        record.lastChargeRiseAt = date
-                        record.chargingBaselineLevel = level
-                    } else if let riseAt = record.lastChargeRiseAt,
-                              date.timeIntervalSince(riseAt) >= Self.chargingStallTimeout {
-                        record.isCharging = false
-                        record.chargingBaselineLevel = level
-                        record.lastChargeRiseAt = nil
-                    }
-                } else {
-                    if let baseline = record.chargingBaselineLevel {
-                        if level - baseline >= Self.chargingMinRise {
-                            record.isCharging = true
-                            record.lastChargeRiseAt = date
-                            record.chargingBaselineLevel = level
-                        } else if level < baseline {
-                            record.chargingBaselineLevel = level
-                        }
-                    } else {
-                        record.chargingBaselineLevel = level
-                    }
-                }
                 appendHistoryIfNeeded(&record.history, level: level, at: date)
             }
 
@@ -319,10 +331,11 @@ public final class BatteryStore {
         case .onlinePendingLevel:
             record.state = .online
 
+        case .wiredCharging:
+            break
+
         case .asleep:
             record.state = .asleep
-            record.isCharging = false
-            record.lastChargeRiseAt = nil
 
         case .notReady, .ignored:
             break
@@ -333,18 +346,56 @@ public final class BatteryStore {
         return (changed, emittedAlert, emittedSwap)
     }
 
-    public func markReceiverDisconnected(vendorID: Int, productID: Int) {
+    /// Correlates a wired USB charging keyboard/mouse into its existing paired 2.4G wireless record
+    /// (matched by Vendor ID + PeripheralKind) without creating duplicate cards or polluting the list
+    /// with wired-only peripherals.
+    private func applyWiredChargingLocked(_ item: DriverPollResult, at date: Date) -> Bool {
+        guard case .wiredCharging(let wiredLevel) = item.reading else { return false }
+        let desc = item.descriptor
+
+        let candidates = records.values.filter {
+            $0.descriptor.vendorID == desc.vendorID && $0.descriptor.kind == desc.kind
+        }
+        guard let target = candidates.sorted(by: { lhs, rhs in
+            if lhs.wiredReceiverKey == desc.receiverKey { return true }
+            if rhs.wiredReceiverKey == desc.receiverKey { return false }
+            return (lhs.lastUpdated ?? .distantPast) > (rhs.lastUpdated ?? .distantPast)
+        }).first else {
+            return false
+        }
+
+        var record = target
+        let before = record.snapshot
+        record.wiredReceiverKey = desc.receiverKey
+        record.wiredLevel = wiredLevel
+        record.lastUpdated = date
+        if let wiredLevel {
+            record.level = wiredLevel
+            appendHistoryIfNeeded(&record.history, level: wiredLevel, at: date)
+        }
+        records[record.descriptor.id] = record
+        return record.snapshot != before
+    }
+
+    @discardableResult
+    public func markReceiverDisconnected(vendorID: Int, productID: Int) -> Bool {
         let key = String(format: "%04X:%04X", vendorID, productID)
         var didChange = false
+        var clearedWiredAttachment = false
 
         lock.lock()
-        for (id, var record) in records where record.descriptor.receiverKey == key {
-            if record.state != .disconnected || record.level != nil || record.isCharging {
+        for (id, var record) in records {
+            let before = record.snapshot
+            if record.descriptor.receiverKey == key {
                 record.state = .disconnected
                 record.level = nil
-                record.isCharging = false
-                record.chargingBaselineLevel = nil
-                record.lastChargeRiseAt = nil
+            }
+            if record.wiredReceiverKey == key {
+                record.wiredReceiverKey = nil
+                record.wiredLevel = nil
+                clearedWiredAttachment = true
+            }
+            if record.snapshot != before {
                 records[id] = record
                 didChange = true
             }
@@ -357,6 +408,7 @@ public final class BatteryStore {
         if didChange {
             onChange?()
         }
+        return clearedWiredAttachment
     }
 
     public func setShowInMenuBar(_ visible: Bool, for deviceID: String) {
@@ -440,9 +492,8 @@ public final class BatteryStore {
                 lastUpdated: item.lastUpdated,
                 history: [],
                 showInMenuBar: item.showInMenuBar,
-                isCharging: false,
-                chargingBaselineLevel: nil,
-                lastChargeRiseAt: nil
+                wiredReceiverKey: nil,
+                wiredLevel: nil
             )
         }
     }

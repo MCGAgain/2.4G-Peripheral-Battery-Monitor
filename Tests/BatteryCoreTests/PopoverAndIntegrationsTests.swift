@@ -234,17 +234,25 @@ final class PopoverAndIntegrationsTests: XCTestCase {
     func testPopoverShowsChargingStatusAndTearsDownPulseAnimationOnClose() {
         let store = makeIsolatedStore()
         let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let wiredKeyboard = DeviceDescriptor(
+            id: "rongyuan-wired:38ee:0005:kb",
+            name: "Akko Air 01",
+            kind: .keyboard,
+            powerSource: .rechargeable,
+            vendorID: 0x38EE,
+            productID: 0x0005,
+            transportLabel: "USB 有线"
+        )
         store.applyPollResults(
-            [DriverPollResult(descriptor: keyboard, reading: .online(level: 60))],
-            attachedReceiverKeys: [keyboard.receiverKey],
+            [
+                DriverPollResult(descriptor: keyboard, reading: .asleep),
+                DriverPollResult(descriptor: wiredKeyboard, reading: .wiredCharging(level: nil)),
+            ],
+            attachedReceiverKeys: [keyboard.receiverKey, wiredKeyboard.receiverKey],
             at: t0
         )
-        store.applyPollResults(
-            [DriverPollResult(descriptor: keyboard, reading: .online(level: 65))],
-            attachedReceiverKeys: [keyboard.receiverKey],
-            at: t0.addingTimeInterval(60)
-        )
         XCTAssertEqual(store.snapshot(for: keyboard.id)?.isCharging, true)
+        XCTAssertEqual(store.snapshot(for: keyboard.id)?.isWired, true)
 
         let vc = PopoverContentViewController(
             store: store,
@@ -257,7 +265,7 @@ final class PopoverAndIntegrationsTests: XCTestCase {
         panelController.showForTesting()
 
         let texts = collectLabels(in: vc.view).joined(separator: " | ")
-        XCTAssertTrue(texts.contains("2.4G · 充电中"), "Charging device should show charging status in popover, got: \(texts)")
+        XCTAssertTrue(texts.contains("USB 有线 · 充电中"), "Wired charging device should show USB charging status in popover, got: \(texts)")
         for forbidden in ["60s", "60秒", "每 60", "轮询"] {
             XCTAssertFalse(texts.contains(forbidden))
         }
