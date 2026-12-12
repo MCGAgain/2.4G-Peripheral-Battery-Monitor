@@ -113,6 +113,7 @@ public struct DeviceSnapshot: Equatable, Sendable {
     public let showInMenuBar: Bool
     public let isCharging: Bool
     public let isWired: Bool
+    public let lastKnownLevel: Int?
 
     public init(
         descriptor: DeviceDescriptor,
@@ -122,7 +123,8 @@ public struct DeviceSnapshot: Equatable, Sendable {
         history: [BatterySample],
         showInMenuBar: Bool = true,
         isCharging: Bool = false,
-        isWired: Bool = false
+        isWired: Bool = false,
+        lastKnownLevel: Int? = nil
     ) {
         self.descriptor = descriptor
         self.state = state
@@ -132,6 +134,7 @@ public struct DeviceSnapshot: Equatable, Sendable {
         self.showInMenuBar = showInMenuBar
         self.isCharging = isCharging
         self.isWired = isWired
+        self.lastKnownLevel = lastKnownLevel ?? level
     }
 
     public var localizedStatusLabel: String {

@@ -5,6 +5,7 @@ import BatteryUI
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let store = BatteryStore()
     private let integrations = SystemIntegrations()
+    private let powerSourceBridge = SystemPowerSourceBridge()
     private lazy var poller = PeripheralPoller(store: store, registry: .default)
 
     private var statusItem: NSStatusItem?
@@ -42,10 +43,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         setupStatusItem()
         updateMenuBarIconIfNeeded(force: true)
+        syncSystemPowerSources()
 
         store.onChange = { [weak self] in
             DispatchQueue.main.async {
                 self?.updateMenuBarIconIfNeeded(force: false)
+                self?.syncSystemPowerSources()
                 if self?.panelController?.isShown == true {
                     self?.popoverContent?.reloadData()
                 }
@@ -91,7 +94,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         swapAnimationTimer?.invalidate()
         swapAnimationTimer = nil
         poller.stop()
+        powerSourceBridge.unpublishAll()
         panelController?.close()
+    }
+
+    private func syncSystemPowerSources() {
+        powerSourceBridge.sync(
+            devices: store.devices,
+            enabled: store.syncToMacOSBatteryWidget
+        )
     }
 
     private func setupStatusItem() {

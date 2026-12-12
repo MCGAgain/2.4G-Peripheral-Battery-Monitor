@@ -58,6 +58,7 @@ public final class PopoverContentViewController: NSViewController {
     private let loginSwitch = NSSwitch()
     private let loginHintLabel = NSTextField(labelWithString: "")
     private let lowBatterySwitch = NSSwitch()
+    private let widgetSyncSwitch = NSSwitch()
 
     private var switchToDeviceID: [ObjectIdentifier: String] = [:]
     private var removeButtonToDeviceID: [ObjectIdentifier: String] = [:]
@@ -309,6 +310,11 @@ public final class PopoverContentViewController: NSViewController {
         lowBatterySwitch.action = #selector(handleLowBatterySwitchChanged)
         settingsContainer.addArrangedSubview(makeSwitchRow(label: "低电量提醒 (20% / 10% / 5%)", toggle: lowBatterySwitch))
 
+        widgetSyncSwitch.controlSize = .mini
+        widgetSyncSwitch.target = self
+        widgetSyncSwitch.action = #selector(handleWidgetSyncSwitchChanged)
+        settingsContainer.addArrangedSubview(makeSwitchRow(label: "同步到 macOS 电池小组件", toggle: widgetSyncSwitch))
+
         settingsContainer.addArrangedSubview(makeSeparator())
 
         let quitBtn = makeMinimalTextButton(title: "退出 BatteryMonitor", action: #selector(handleQuitClicked))
@@ -447,6 +453,7 @@ public final class PopoverContentViewController: NSViewController {
         }
 
         lowBatterySwitch.state = store.lowBatteryAlertsEnabled ? .on : .off
+        widgetSyncSwitch.state = store.syncToMacOSBatteryWidget ? .on : .off
     }
 
     private func makeDeviceCard(for snapshot: DeviceSnapshot) -> NSView {
@@ -708,5 +715,9 @@ public final class PopoverContentViewController: NSViewController {
 
     @objc private func handleLowBatterySwitchChanged() {
         store.lowBatteryAlertsEnabled = (lowBatterySwitch.state == .on)
+    }
+
+    @objc private func handleWidgetSyncSwitchChanged() {
+        store.syncToMacOSBatteryWidget = (widgetSyncSwitch.state == .on)
     }
 }

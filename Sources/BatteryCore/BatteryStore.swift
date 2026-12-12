@@ -28,7 +28,8 @@ public final class BatteryStore {
                     history: history,
                     showInMenuBar: showInMenuBar,
                     isCharging: true,
-                    isWired: true
+                    isWired: true,
+                    lastKnownLevel: wiredLevel ?? level
                 )
             }
             return DeviceSnapshot(
@@ -39,7 +40,8 @@ public final class BatteryStore {
                 history: history,
                 showInMenuBar: showInMenuBar,
                 isCharging: false,
-                isWired: false
+                isWired: false,
+                lastKnownLevel: level
             )
         }
     }
@@ -49,6 +51,7 @@ public final class BatteryStore {
     private enum Keys {
         static let layout = "batterymonitor.menuBarLayout"
         static let alertsEnabled = "batterymonitor.lowBatteryAlertsEnabled"
+        static let widgetSyncEnabled = "batterymonitor.syncToMacOSBatteryWidget"
         static let cachedDevices = "batterymonitor.cachedDevices"
     }
 
@@ -61,6 +64,7 @@ public final class BatteryStore {
     private var records: [String: DeviceRecord] = [:]
     private var _layout: MenuBarLayout
     private var _lowBatteryAlertsEnabled: Bool
+    private var _syncToMacOSBatteryWidget: Bool
 
     public var onChange: (() -> Void)?
     public var onAlert: ((LowBatteryAlert) -> Void)?
@@ -86,6 +90,12 @@ public final class BatteryStore {
             self._lowBatteryAlertsEnabled = defaults.bool(forKey: Keys.alertsEnabled)
         } else {
             self._lowBatteryAlertsEnabled = true
+        }
+
+        if defaults.object(forKey: Keys.widgetSyncEnabled) != nil {
+            self._syncToMacOSBatteryWidget = defaults.bool(forKey: Keys.widgetSyncEnabled)
+        } else {
+            self._syncToMacOSBatteryWidget = true
         }
 
         loadCachedDevices()
@@ -125,6 +135,27 @@ public final class BatteryStore {
             _lowBatteryAlertsEnabled = newValue
             if changed {
                 defaults.set(newValue, forKey: Keys.alertsEnabled)
+            }
+            lock.unlock()
+            if changed {
+                onChange?()
+            }
+        }
+    }
+
+    public var syncToMacOSBatteryWidget: Bool {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _syncToMacOSBatteryWidget
+        }
+        set {
+            let changed: Bool
+            lock.lock()
+            changed = (_syncToMacOSBatteryWidget != newValue)
+            _syncToMacOSBatteryWidget = newValue
+            if changed {
+                defaults.set(newValue, forKey: Keys.widgetSyncEnabled)
             }
             lock.unlock()
             if changed {

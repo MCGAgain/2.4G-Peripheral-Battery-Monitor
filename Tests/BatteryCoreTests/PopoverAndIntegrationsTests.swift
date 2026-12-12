@@ -103,6 +103,7 @@ final class PopoverAndIntegrationsTests: XCTestCase {
 
         let settingsTexts = collectLabels(in: vc.view).joined(separator: " | ")
         XCTAssertTrue(settingsTexts.contains("设备管理"), "Settings should show device management section")
+        XCTAssertTrue(settingsTexts.contains("同步到 macOS 电池小组件"), "Settings should include macOS Batteries widget sync toggle")
         XCTAssertTrue(settingsTexts.contains("Akko Air 01"))
         XCTAssertTrue(settingsTexts.contains("Mi Mouse 4 Pro"))
 
