@@ -8,6 +8,7 @@ let package = Package(
     ],
     products: [
         .library(name: "BatteryCore", targets: ["BatteryCore"]),
+        .library(name: "BatteryUI", targets: ["BatteryUI"]),
         .executable(name: "BatteryMonitor", targets: ["BatteryMonitor"])
     ],
     targets: [
@@ -18,14 +19,27 @@ let package = Package(
                 .linkedFramework("IOKit")
             ]
         ),
+        .target(
+            name: "BatteryUI",
+            dependencies: ["BatteryCore"],
+            path: "Sources/BatteryUI",
+            linkerSettings: [
+                .linkedFramework("AppKit")
+            ]
+        ),
         .executableTarget(
             name: "BatteryMonitor",
-            dependencies: ["BatteryCore"],
-            path: "Sources/BatteryMonitor"
+            dependencies: ["BatteryCore", "BatteryUI"],
+            path: "Sources/BatteryMonitor",
+            linkerSettings: [
+                .linkedFramework("AppKit"),
+                .linkedFramework("ServiceManagement"),
+                .linkedFramework("UserNotifications")
+            ]
         ),
         .testTarget(
             name: "BatteryCoreTests",
-            dependencies: ["BatteryCore"],
+            dependencies: ["BatteryCore", "BatteryUI"],
             path: "Tests/BatteryCoreTests"
         )
     ]
