@@ -22,6 +22,12 @@
 
 ## 安装与打包
 
+### 直接下载（推荐）
+
+前往 [GitHub Releases](https://github.com/MCGAgain/2.4G-Peripheral-Battery-Monitor/releases/latest) 下载最新的 `BatteryMonitor-*-arm64.dmg`，双击打开后把 `BatteryMonitor.app` 拖入 `Applications` 即可。
+
+> **首次打开说明**：安装包使用 ad-hoc 本地签名（未付费 Apple Developer 公证）。若 macOS 提示“无法验证开发者”，在「系统设置 → 隐私与安全性」底部点击「仍要打开」即可。
+
 ### 从源码构建 `.dmg`
 
 需要 macOS 13.0+ 与 Xcode Command Line Tools（Swift 5.9+）：
