@@ -1,15 +1,19 @@
 import AppKit
 
 private final class BorderedVibrancyView: NSVisualEffectView {
+    static let cornerRadius: CGFloat = 12
+
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         material = .popover
         blendingMode = .behindWindow
         state = .active
+        maskImage = Self.makeRoundedMaskImage(cornerRadius: Self.cornerRadius)
         wantsLayer = true
-        layer?.cornerRadius = 12
+        layer?.cornerRadius = Self.cornerRadius
         layer?.masksToBounds = true
         layer?.borderWidth = 0.5
+        updateBorderColor()
     }
 
     required init?(coder: NSCoder) {
@@ -18,9 +22,33 @@ private final class BorderedVibrancyView: NSVisualEffectView {
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
+        updateBorderColor()
+    }
+
+    private func updateBorderColor() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             layer?.borderColor = NSColor.separatorColor.cgColor
         }
+    }
+
+    /// 9-slice stretchable rounded mask so macOS WindowServer clips both the `CABackdropLayer`
+    /// frosted glass and the panel's drop shadow cleanly with zero square corner artifacts.
+    static func makeRoundedMaskImage(cornerRadius: CGFloat) -> NSImage {
+        let edge = cornerRadius * 2 + 2
+        let size = NSSize(width: edge, height: edge)
+        let image = NSImage(size: size, flipped: false) { rect in
+            NSColor.black.setFill()
+            NSBezierPath(roundedRect: rect, xRadius: cornerRadius, yRadius: cornerRadius).fill()
+            return true
+        }
+        image.capInsets = NSEdgeInsets(
+            top: cornerRadius,
+            left: cornerRadius,
+            bottom: cornerRadius,
+            right: cornerRadius
+        )
+        image.resizingMode = .stretch
+        return image
     }
 }
 
@@ -41,11 +69,16 @@ public final class FloatingPanelController {
     internal let activatesOnOpenForEscHandling = true
 
     private let panel: NonActivatingPanel
+    private let vibrancyView: BorderedVibrancyView
     private let contentController: PopoverContentViewController
     private var anchorButton: NSStatusBarButton?
     private var previousFrontmostApp: NSRunningApplication?
     private var globalClickMonitor: Any?
     private var localKeyMonitor: Any?
+
+    internal var vibrancyMaskImageForTesting: NSImage? {
+        vibrancyView.maskImage
+    }
 
     public var isShown: Bool {
         panel.isVisible
@@ -70,8 +103,15 @@ public final class FloatingPanelController {
         panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
 
+        let rootContainer = NSView(frame: initialRect)
+        rootContainer.wantsLayer = true
+        rootContainer.layer?.backgroundColor = NSColor.clear.cgColor
+        rootContainer.autoresizingMask = [.width, .height]
+
         let vibrancy = BorderedVibrancyView(frame: initialRect)
         vibrancy.autoresizingMask = [.width, .height]
+        self.vibrancyView = vibrancy
+        rootContainer.addSubview(vibrancy)
 
         contentViewController.loadView()
         let contentView = contentViewController.view
@@ -85,7 +125,7 @@ public final class FloatingPanelController {
             contentView.trailingAnchor.constraint(equalTo: vibrancy.trailingAnchor),
         ])
 
-        panel.contentView = vibrancy
+        panel.contentView = rootContainer
         panel.onCancel = { [weak self] in
             self?.handleCancelOperation()
         }
@@ -169,6 +209,7 @@ public final class FloatingPanelController {
 
         let originY = max(screenFrame.minY + margin, buttonFrameInScreen.minY - height - 5)
         panel.setFrame(NSRect(x: round(originX), y: round(originY), width: width, height: height), display: true)
+        panel.invalidateShadow()
     }
 
     private func installEventMonitors() {

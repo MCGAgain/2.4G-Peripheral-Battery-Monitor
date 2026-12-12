@@ -143,6 +143,55 @@ final class PopoverAndIntegrationsTests: XCTestCase {
         XCTAssertFalse(controller.isShown)
     }
 
+    func testFloatingPanelUsesRoundedVibrancyMaskWithTransparentCorners() {
+        let store = makeIsolatedStore()
+        let vc = PopoverContentViewController(
+            store: store,
+            onRefresh: {},
+            onToggleLoginItem: { _ in true },
+            loginItemStatus: { (false, nil) },
+            onQuit: {}
+        )
+        let controller = FloatingPanelController(contentViewController: vc)
+        guard let mask = controller.vibrancyMaskImageForTesting else {
+            XCTFail("NSVisualEffectView must configure maskImage to avoid square white backdrop corners")
+            return
+        }
+        XCTAssertEqual(mask.resizingMode, .stretch)
+
+        // Rasterize the mask image and verify its 4 outer corners are strictly transparent (alpha == 0)
+        // while the center is opaque (alpha == 255).
+        let w = Int(ceil(mask.size.width)) * 2
+        let h = Int(ceil(mask.size.height)) * 2
+        let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: w,
+            pixelsHigh: h,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: w * 4,
+            bitsPerPixel: 32
+        )!
+        rep.size = mask.size
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSColor.clear.setFill()
+        NSRect(origin: .zero, size: mask.size).fill()
+        mask.draw(in: NSRect(origin: .zero, size: mask.size), from: .zero, operation: .sourceOver, fraction: 1.0)
+        NSGraphicsContext.restoreGraphicsState()
+
+        let data = rep.bitmapData!
+        func alphaAt(_ x: Int, _ y: Int) -> UInt8 { data[y * rep.bytesPerRow + x * 4 + 3] }
+        XCTAssertEqual(alphaAt(0, 0), 0)
+        XCTAssertEqual(alphaAt(w - 1, 0), 0)
+        XCTAssertEqual(alphaAt(0, h - 1), 0)
+        XCTAssertEqual(alphaAt(w - 1, h - 1), 0)
+        XCTAssertEqual(alphaAt(w / 2, h / 2), 255)
+    }
+
     func testNotificationAuthCoordinatorCoalescesConcurrentRequests() {
         var authRequestCount = 0
         var pendingCompletion: ((Bool) -> Void)?
