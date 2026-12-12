@@ -1,0 +1,138 @@
+import Foundation
+
+public enum PeripheralKind: String, Codable, CaseIterable, Sendable {
+    case keyboard
+    case mouse
+    case headset
+    case gamepad
+
+    public var shortCode: String {
+        switch self {
+        case .keyboard: return "K"
+        case .mouse: return "M"
+        case .headset: return "H"
+        case .gamepad: return "G"
+        }
+    }
+
+    public var localizedLabel: String {
+        switch self {
+        case .keyboard: return "键盘"
+        case .mouse: return "鼠标"
+        case .headset: return "耳机"
+        case .gamepad: return "手柄"
+        }
+    }
+}
+
+public enum PowerSource: String, Codable, Equatable, Sendable {
+    case rechargeable
+    case replaceableBattery
+}
+
+public enum ConnectionState: String, Codable, Equatable, Sendable {
+    case online
+    case asleep
+    case disconnected
+
+    public var localizedStatus: String {
+        switch self {
+        case .online: return "2.4G · 在线"
+        case .asleep: return "2.4G · 休眠"
+        case .disconnected: return "未连接"
+        }
+    }
+}
+
+public struct BatterySample: Codable, Equatable, Sendable {
+    public let timestamp: Date
+    public let level: Int
+
+    public init(timestamp: Date, level: Int) {
+        self.timestamp = timestamp
+        self.level = level
+    }
+}
+
+public struct DeviceDescriptor: Codable, Equatable, Hashable, Sendable {
+    public let id: String
+    public let name: String
+    public let kind: PeripheralKind
+    public let powerSource: PowerSource
+    public let vendorID: Int
+    public let productID: Int
+    public let transportLabel: String
+
+    public init(
+        id: String,
+        name: String,
+        kind: PeripheralKind,
+        powerSource: PowerSource,
+        vendorID: Int,
+        productID: Int,
+        transportLabel: String = "2.4GHz"
+    ) {
+        self.id = id
+        self.name = name
+        self.kind = kind
+        self.powerSource = powerSource
+        self.vendorID = vendorID
+        self.productID = productID
+        self.transportLabel = transportLabel
+    }
+
+    public var usbIdentifier: String {
+        String(format: "%04X:%04X", vendorID, productID)
+    }
+
+    public var receiverKey: String {
+        usbIdentifier
+    }
+}
+
+public struct DeviceSnapshot: Equatable, Sendable {
+    public let descriptor: DeviceDescriptor
+    public let state: ConnectionState
+    public let level: Int?
+    public let lastUpdated: Date?
+    public let history: [BatterySample]
+    public let showInMenuBar: Bool
+
+    public init(
+        descriptor: DeviceDescriptor,
+        state: ConnectionState,
+        level: Int?,
+        lastUpdated: Date?,
+        history: [BatterySample],
+        showInMenuBar: Bool = true
+    ) {
+        self.descriptor = descriptor
+        self.state = state
+        self.level = level
+        self.lastUpdated = lastUpdated
+        self.history = history
+        self.showInMenuBar = showInMenuBar
+    }
+}
+
+public enum MenuBarLayout: String, Codable, CaseIterable, Sendable {
+    case ringWithIconAndPercent
+    case compactStacked
+    case letterAndRingDigits
+
+    public var displayTitle: String {
+        switch self {
+        case .ringWithIconAndPercent: return "图标 + 环 + 百分比"
+        case .compactStacked: return "上下双行紧凑"
+        case .letterAndRingDigits: return "字母 + 环内数字"
+        }
+    }
+}
+
+public enum HIDReadingResult: Equatable, Sendable {
+    case online(level: Int)
+    case onlinePendingLevel
+    case asleep
+    case notReady
+    case ignored
+}
