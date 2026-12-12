@@ -1,0 +1,344 @@
+import Foundation
+
+public final class BatteryStore {
+    private struct PersistedDevice: Codable {
+        let descriptor: DeviceDescriptor
+        let lastLevel: Int?
+        let lastUpdated: Date?
+        let showInMenuBar: Bool
+    }
+
+    private struct DeviceRecord {
+        var descriptor: DeviceDescriptor
+        var state: ConnectionState
+        var level: Int?
+        var lastUpdated: Date?
+        var history: [BatterySample]
+        var showInMenuBar: Bool
+
+        var snapshot: DeviceSnapshot {
+            DeviceSnapshot(
+                descriptor: descriptor,
+                state: state,
+                level: level,
+                lastUpdated: lastUpdated,
+                history: history,
+                showInMenuBar: showInMenuBar
+            )
+        }
+    }
+
+    private enum Keys {
+        static let layout = "batterymonitor.menuBarLayout"
+        static let alertsEnabled = "batterymonitor.lowBatteryAlertsEnabled"
+        static let cachedDevices = "batterymonitor.cachedDevices"
+    }
+
+    private let lock = NSLock()
+    private let defaults: UserDefaults
+    private let historyLimit: Int
+    private let sampleMinInterval: TimeInterval
+    private let alertEvaluator = LowBatteryEvaluator()
+
+    private var records: [String: DeviceRecord] = [:]
+    private var _layout: MenuBarLayout
+    private var _lowBatteryAlertsEnabled: Bool
+
+    public var onChange: (() -> Void)?
+    public var onAlert: ((LowBatteryAlert) -> Void)?
+
+    public init(
+        defaults: UserDefaults = .standard,
+        historyLimit: Int = 48,
+        sampleMinInterval: TimeInterval = 300
+    ) {
+        self.defaults = defaults
+        self.historyLimit = max(1, historyLimit)
+        self.sampleMinInterval = sampleMinInterval
+
+        if let rawLayout = defaults.string(forKey: Keys.layout),
+           let parsedLayout = MenuBarLayout(rawValue: rawLayout) {
+            self._layout = parsedLayout
+        } else {
+            self._layout = .ringWithIconAndPercent
+        }
+
+        if defaults.object(forKey: Keys.alertsEnabled) != nil {
+            self._lowBatteryAlertsEnabled = defaults.bool(forKey: Keys.alertsEnabled)
+        } else {
+            self._lowBatteryAlertsEnabled = true
+        }
+
+        loadCachedDevices()
+    }
+
+    public var layout: MenuBarLayout {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _layout
+        }
+        set {
+            let changed: Bool
+            lock.lock()
+            changed = (_layout != newValue)
+            _layout = newValue
+            if changed {
+                defaults.set(newValue.rawValue, forKey: Keys.layout)
+            }
+            lock.unlock()
+            if changed {
+                onChange?()
+            }
+        }
+    }
+
+    public var lowBatteryAlertsEnabled: Bool {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _lowBatteryAlertsEnabled
+        }
+        set {
+            let changed: Bool
+            lock.lock()
+            changed = (_lowBatteryAlertsEnabled != newValue)
+            _lowBatteryAlertsEnabled = newValue
+            if changed {
+                defaults.set(newValue, forKey: Keys.alertsEnabled)
+            }
+            lock.unlock()
+            if changed {
+                onChange?()
+            }
+        }
+    }
+
+    public var devices: [DeviceSnapshot] {
+        lock.lock()
+        defer { lock.unlock() }
+        return sortedSnapshotsLocked()
+    }
+
+    public var menuBarDevices: [DeviceSnapshot] {
+        lock.lock()
+        defer { lock.unlock() }
+        return sortedSnapshotsLocked().filter(\.showInMenuBar)
+    }
+
+    public func snapshot(for deviceID: String) -> DeviceSnapshot? {
+        lock.lock()
+        defer { lock.unlock() }
+        return records[deviceID]?.snapshot
+    }
+
+    public func applyPollResults(
+        _ results: [DriverPollResult],
+        attachedReceiverKeys: Set<String>,
+        at date: Date = Date()
+    ) {
+        var pendingAlerts: [LowBatteryAlert] = []
+        var didChange = false
+
+        lock.lock()
+        var reportedIDs = Set<String>()
+
+        for item in results {
+            let desc = item.descriptor
+            reportedIDs.insert(desc.id)
+
+            var record = records[desc.id] ?? DeviceRecord(
+                descriptor: desc,
+                state: .disconnected,
+                level: nil,
+                lastUpdated: nil,
+                history: [],
+                showInMenuBar: true
+            )
+            let before = record.snapshot
+            record.descriptor = desc
+
+            switch item.reading {
+            case .online(let level):
+                record.state = .online
+                record.level = level
+                record.lastUpdated = date
+                appendHistoryIfNeeded(&record.history, level: level, at: date)
+                if let alert = alertEvaluator.evaluate(
+                    device: desc,
+                    level: level,
+                    enabled: _lowBatteryAlertsEnabled
+                ) {
+                    pendingAlerts.append(alert)
+                }
+
+            case .onlinePendingLevel:
+                record.state = .online
+
+            case .asleep:
+                record.state = .asleep
+
+            case .notReady, .ignored:
+                break
+            }
+
+            if records[desc.id] == nil || record.snapshot != before {
+                didChange = true
+            }
+            records[desc.id] = record
+        }
+
+        // Reconcile existing devices not directly returned in this poll pass.
+        for (id, var record) in records where !reportedIDs.contains(id) {
+            let before = record.snapshot
+            if attachedReceiverKeys.contains(record.descriptor.receiverKey) {
+                // Receiver is still plugged in, but device slot didn't report online -> asleep (preserve level).
+                if record.state != .asleep {
+                    record.state = .asleep
+                }
+            } else {
+                // Receiver physically unplugged -> disconnected with no live reading.
+                record.state = .disconnected
+                record.level = nil
+            }
+            if record.snapshot != before {
+                didChange = true
+                records[id] = record
+            }
+        }
+
+        if didChange {
+            saveCachedDevicesLocked()
+        }
+        lock.unlock()
+
+        if didChange {
+            onChange?()
+        }
+        for alert in pendingAlerts {
+            onAlert?(alert)
+        }
+    }
+
+    public func markReceiverDisconnected(vendorID: Int, productID: Int) {
+        let key = String(format: "%04X:%04X", vendorID, productID)
+        var didChange = false
+
+        lock.lock()
+        for (id, var record) in records where record.descriptor.receiverKey == key {
+            if record.state != .disconnected || record.level != nil {
+                record.state = .disconnected
+                record.level = nil
+                records[id] = record
+                didChange = true
+            }
+        }
+        if didChange {
+            saveCachedDevicesLocked()
+        }
+        lock.unlock()
+
+        if didChange {
+            onChange?()
+        }
+    }
+
+    public func setShowInMenuBar(_ visible: Bool, for deviceID: String) {
+        var didChange = false
+        lock.lock()
+        if var record = records[deviceID], record.showInMenuBar != visible {
+            record.showInMenuBar = visible
+            records[deviceID] = record
+            saveCachedDevicesLocked()
+            didChange = true
+        }
+        lock.unlock()
+
+        if didChange {
+            onChange?()
+        }
+    }
+
+    public func removeDevice(id: String) {
+        var didChange = false
+        lock.lock()
+        if records.removeValue(forKey: id) != nil {
+            alertEvaluator.reset(deviceID: id)
+            saveCachedDevicesLocked()
+            didChange = true
+        }
+        lock.unlock()
+
+        if didChange {
+            onChange?()
+        }
+    }
+
+    private func appendHistoryIfNeeded(_ history: inout [BatterySample], level: Int, at date: Date) {
+        if let last = history.last {
+            let elapsed = date.timeIntervalSince(last.timestamp)
+            if last.level == level && elapsed < sampleMinInterval {
+                return
+            }
+        }
+        history.append(BatterySample(timestamp: date, level: level))
+        if history.count > historyLimit {
+            history.removeFirst(history.count - historyLimit)
+        }
+    }
+
+    private func sortedSnapshotsLocked() -> [DeviceSnapshot] {
+        records.values
+            .map(\.snapshot)
+            .sorted { lhs, rhs in
+                let lhsRank = kindOrder(lhs.descriptor.kind)
+                let rhsRank = kindOrder(rhs.descriptor.kind)
+                if lhsRank != rhsRank { return lhsRank < rhsRank }
+                if lhs.descriptor.name != rhs.descriptor.name {
+                    return lhs.descriptor.name < rhs.descriptor.name
+                }
+                return lhs.descriptor.id < rhs.descriptor.id
+            }
+    }
+
+    private func kindOrder(_ kind: PeripheralKind) -> Int {
+        switch kind {
+        case .keyboard: return 0
+        case .mouse: return 1
+        case .headset: return 2
+        case .gamepad: return 3
+        }
+    }
+
+    private func loadCachedDevices() {
+        guard let data = defaults.data(forKey: Keys.cachedDevices),
+              let persisted = try? JSONDecoder().decode([PersistedDevice].self, from: data) else {
+            return
+        }
+        for item in persisted {
+            let initialState: ConnectionState = (item.lastLevel != nil) ? .asleep : .disconnected
+            records[item.descriptor.id] = DeviceRecord(
+                descriptor: item.descriptor,
+                state: initialState,
+                level: item.lastLevel,
+                lastUpdated: item.lastUpdated,
+                history: [],
+                showInMenuBar: item.showInMenuBar
+            )
+        }
+    }
+
+    private func saveCachedDevicesLocked() {
+        let payload = records.values.map { record in
+            PersistedDevice(
+                descriptor: record.descriptor,
+                lastLevel: record.level,
+                lastUpdated: record.lastUpdated,
+                showInMenuBar: record.showInMenuBar
+            )
+        }
+        if let data = try? JSONEncoder().encode(payload) {
+            defaults.set(data, forKey: Keys.cachedDevices)
+        }
+    }
+}
