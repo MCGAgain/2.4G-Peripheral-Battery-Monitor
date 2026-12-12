@@ -10,6 +10,7 @@ import Foundation
 ///   where offline == 0 indicates the paired device is online/awake.
 public struct RongyuanDriver: HIDBatteryDriver {
     public let driverID: String = "rongyuan"
+    public let prefersFastDongleStatusCheck: Bool = true
 
     public static let usagePage: Int = 0xFFFF
     public static let usage: Int = 0x0002

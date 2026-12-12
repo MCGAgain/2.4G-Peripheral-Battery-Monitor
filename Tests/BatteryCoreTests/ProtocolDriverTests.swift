@@ -175,6 +175,45 @@ final class ProtocolDriverTests: XCTestCase {
         XCTAssertEqual(glitchResults[0].reading, .ignored)
     }
 
+    func testXiaomiUnsolicited0x0ASleepAndWakePushReports() {
+        let driver = XiaomiMouseDriver()
+        let info = HIDInterfaceInfo(
+            vendorID: 0x2717,
+            productID: 0x50FC,
+            usagePage: 0xFF03,
+            usage: 0x0000,
+            productName: "Mi Mouse 4 Pro Receiver",
+            maxFeatureReportSize: 0,
+            maxInputReportSize: 32,
+            maxOutputReportSize: 32
+        )
+
+        XCTAssertTrue(driver.supportsUnsolicitedInputEvents)
+        XCTAssertFalse(driver.prefersFastDongleStatusCheck)
+        XCTAssertFalse(RongyuanDriver().supportsUnsolicitedInputEvents)
+        XCTAssertTrue(RongyuanDriver().prefersFastDongleStatusCheck)
+
+        // Unsolicited sleep notification: bytes[1]=0x0A, bytes[2]=0x02, bytes[3]=0x00
+        let sleepPush = driver.parseUnsolicitedInputReport([0x00, 0x0A, 0x02, 0x00, 0x00], info: info)
+        XCTAssertEqual(sleepPush.count, 1)
+        XCTAssertEqual(sleepPush[0].descriptor.id, "xiaomi:2717:50fc")
+        XCTAssertEqual(sleepPush[0].reading, .asleep)
+
+        // Unsolicited wake notification: bytes[1]=0x0A, bytes[2]=0x02, bytes[3]=0x01
+        let wakePush = driver.parseUnsolicitedInputReport([0x00, 0x0A, 0x02, 0x01, 0x00], info: info)
+        XCTAssertEqual(wakePush.count, 1)
+        XCTAssertEqual(wakePush[0].reading, .onlinePendingLevel)
+
+        // Unrelated 0x0A sub-event (bytes[2] != 0x02) ignored
+        let otherPush = driver.parseUnsolicitedInputReport([0x00, 0x0A, 0x01, 0x00, 0x00], info: info)
+        XCTAssertTrue(otherPush.isEmpty)
+
+        // Opportunistic 0x16 battery report also parsed cleanly
+        let batteryPush = driver.parseUnsolicitedInputReport([0x00, 0x16, 0x02, 0x01, 0x57], info: info)
+        XCTAssertEqual(batteryPush.count, 1)
+        XCTAssertEqual(batteryPush[0].reading, .online(level: 87))
+    }
+
     func testDriverRegistryFindsCorrectDriver() {
         let registry = DriverRegistry.default
         let akkoInfo = HIDInterfaceInfo(

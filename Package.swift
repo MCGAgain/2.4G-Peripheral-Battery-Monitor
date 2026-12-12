@@ -16,7 +16,8 @@ let package = Package(
             name: "BatteryCore",
             path: "Sources/BatteryCore",
             linkerSettings: [
-                .linkedFramework("IOKit")
+                .linkedFramework("IOKit"),
+                .linkedFramework("CoreGraphics")
             ]
         ),
         .target(

@@ -73,6 +73,18 @@ public struct DriverPollResult: Equatable, Sendable {
 public protocol HIDBatteryDriver: Sendable {
     var driverID: String { get }
     var matchCriteria: [HIDDeviceMatch] { get }
+    /// True when the receiver pushes unsolicited status/battery Input Reports (e.g. sleep/wake interrupts).
+    var supportsUnsolicitedInputEvents: Bool { get }
+    /// True when polling only reads local dongle RAM (zero peripheral RF wake, <1ms) and can safely run
+    /// on a lighter status-check interval (e.g. 30s) to detect sleep/power-off promptly.
+    var prefersFastDongleStatusCheck: Bool { get }
     func matches(_ info: HIDInterfaceInfo) -> Bool
     func poll(info: HIDInterfaceInfo, session: HIDSession) -> [DriverPollResult]
+    func parseUnsolicitedInputReport(_ payload: [UInt8], info: HIDInterfaceInfo) -> [DriverPollResult]
+}
+
+public extension HIDBatteryDriver {
+    var supportsUnsolicitedInputEvents: Bool { false }
+    var prefersFastDongleStatusCheck: Bool { false }
+    func parseUnsolicitedInputReport(_ payload: [UInt8], info: HIDInterfaceInfo) -> [DriverPollResult] { [] }
 }

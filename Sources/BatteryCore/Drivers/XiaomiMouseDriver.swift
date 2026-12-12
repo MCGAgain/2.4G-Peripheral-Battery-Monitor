@@ -8,11 +8,13 @@ import Foundation
 ///   where deviceStatus 0/1 = online, 2 = asleep; batteryLevel 1..100 (0 ignored as invalid glitch).
 public struct XiaomiMouseDriver: HIDBatteryDriver {
     public let driverID: String = "xiaomi-mouse"
+    public let supportsUnsolicitedInputEvents: Bool = true
 
     public static let vendorID: Int = 0x2717
     public static let productID: Int = 0x50FC
     public static let usagePage: Int = 0xFF03
     public static let usage: Int = 0x0000
+    public static let deviceStatusCommand: UInt8 = 0x0A
     public static let batteryCommand: UInt8 = 0x16
     public static let defaultReportLength: Int = 32
 
@@ -65,15 +67,30 @@ public struct XiaomiMouseDriver: HIDBatteryDriver {
         return .online(level: Int(level))
     }
 
+    public func parseUnsolicitedInputReport(_ payload: [UInt8], info: HIDInterfaceInfo) -> [DriverPollResult] {
+        guard payload.count >= 4 else { return [] }
+        let descriptor = makeDescriptor(info: info)
+
+        // Unsolicited sleep/wake status push from M001 receiver:
+        // bytes[1] == 0x0A (getDeviceStatus), bytes[2] == 0x02, bytes[3] == 0 (asleep) / non-zero (awake)
+        if payload[1] == Self.deviceStatusCommand {
+            guard payload[2] == 0x02 else { return [] }
+            let reading: HIDReadingResult = (payload[3] == 0) ? .asleep : .onlinePendingLevel
+            return [DriverPollResult(descriptor: descriptor, reading: reading)]
+        }
+
+        // Opportunistic battery report (0x16)
+        if payload[1] == Self.batteryCommand {
+            let parsed = Self.parseBatteryReport(payload)
+            if parsed != .ignored {
+                return [DriverPollResult(descriptor: descriptor, reading: parsed)]
+            }
+        }
+        return []
+    }
+
     public func poll(info: HIDInterfaceInfo, session: HIDSession) -> [DriverPollResult] {
-        let descriptor = DeviceDescriptor(
-            id: "xiaomi:2717:50fc",
-            name: "Mi Mouse 4 Pro",
-            kind: .mouse,
-            powerSource: .replaceableBattery,
-            vendorID: info.vendorID,
-            productID: info.productID
-        )
+        let descriptor = makeDescriptor(info: info)
 
         let outLen = max(info.maxOutputReportSize, Self.defaultReportLength)
         let request = Self.makeBatteryRequest(length: outLen)
@@ -90,5 +107,16 @@ public struct XiaomiMouseDriver: HIDBatteryDriver {
 
         // Receiver is attached and accepted our output report, but the mouse did not reply in time (asleep).
         return [DriverPollResult(descriptor: descriptor, reading: .asleep)]
+    }
+
+    private func makeDescriptor(info: HIDInterfaceInfo) -> DeviceDescriptor {
+        DeviceDescriptor(
+            id: "xiaomi:2717:50fc",
+            name: "Mi Mouse 4 Pro",
+            kind: .mouse,
+            powerSource: .replaceableBattery,
+            vendorID: info.vendorID,
+            productID: info.productID
+        )
     }
 }

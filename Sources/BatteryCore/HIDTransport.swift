@@ -2,7 +2,17 @@ import Foundation
 import IOKit.hid
 
 public protocol PeripheralScanner: Sendable {
-    func scanAndPoll(registry: DriverRegistry) -> (results: [DriverPollResult], attachedReceiverKeys: Set<String>)
+    func scanAndPoll(
+        registry: DriverRegistry,
+        driverFilter: (@Sendable (any HIDBatteryDriver) -> Bool)?,
+        receiverKeys: Set<String>?
+    ) -> (results: [DriverPollResult], attachedReceiverKeys: Set<String>)
+}
+
+public extension PeripheralScanner {
+    func scanAndPoll(registry: DriverRegistry) -> (results: [DriverPollResult], attachedReceiverKeys: Set<String>) {
+        scanAndPoll(registry: registry, driverFilter: nil, receiverKeys: nil)
+    }
 }
 
 enum IOKitHIDHelpers {
@@ -47,6 +57,63 @@ enum IOKitHIDHelpers {
             ]
         }
         return dicts as CFArray
+    }
+}
+
+/// Passively listens to unsolicited vendor Input Reports (e.g. Xiaomi 4 Pro 0x0A sleep/wake push)
+/// on an `IOHIDDevice` already opened and scheduled by `IOHIDManager` on the main RunLoop.
+/// Zero extra threads, zero exclusive seize, zero Input Monitoring permissions.
+final class PassiveInputDeviceListener {
+    private let device: IOHIDDevice
+    let info: HIDInterfaceInfo
+    private let driver: any HIDBatteryDriver
+    private let buffer: UnsafeMutablePointer<UInt8>
+    private let bufferCapacity: Int
+    private let onEvents: ([DriverPollResult], HIDInterfaceInfo) -> Void
+    private var isActive = false
+
+    init(
+        device: IOHIDDevice,
+        info: HIDInterfaceInfo,
+        driver: any HIDBatteryDriver,
+        onEvents: @escaping ([DriverPollResult], HIDInterfaceInfo) -> Void
+    ) {
+        self.device = device
+        self.info = info
+        self.driver = driver
+        let cap = max(info.maxInputReportSize, 64)
+        self.bufferCapacity = cap
+        let buf = UnsafeMutablePointer<UInt8>.allocate(capacity: cap)
+        buf.initialize(repeating: 0, count: cap)
+        self.buffer = buf
+        self.onEvents = onEvents
+    }
+
+    func start() {
+        guard !isActive else { return }
+        isActive = true
+        let ctx = Unmanaged.passUnretained(self).toOpaque()
+        IOHIDDeviceRegisterInputReportCallback(device, buffer, bufferCapacity, { context, _, _, _, _, report, reportLength in
+            guard let context, reportLength > 0 else { return }
+            let listener = Unmanaged<PassiveInputDeviceListener>.fromOpaque(context).takeUnretainedValue()
+            let bytes = Array(UnsafeBufferPointer(start: report, count: reportLength))
+            let results = listener.driver.parseUnsolicitedInputReport(bytes, info: listener.info)
+            if !results.isEmpty {
+                listener.onEvents(results, listener.info)
+            }
+        }, ctx)
+    }
+
+    func stop() {
+        guard isActive else { return }
+        isActive = false
+        IOHIDDeviceRegisterInputReportCallback(device, buffer, 0, nil, nil)
+    }
+
+    deinit {
+        stop()
+        buffer.deinitialize(count: bufferCapacity)
+        buffer.deallocate()
     }
 }
 
@@ -163,7 +230,11 @@ private final class IOKitHIDSession: HIDSession {
 public final class IOKitHIDScanner: PeripheralScanner, @unchecked Sendable {
     public init() {}
 
-    public func scanAndPoll(registry: DriverRegistry) -> (results: [DriverPollResult], attachedReceiverKeys: Set<String>) {
+    public func scanAndPoll(
+        registry: DriverRegistry,
+        driverFilter: (@Sendable (any HIDBatteryDriver) -> Bool)? = nil,
+        receiverKeys: Set<String>? = nil
+    ) -> (results: [DriverPollResult], attachedReceiverKeys: Set<String>) {
         let manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
         let criteria = registry.allMatchCriteria
         if criteria.isEmpty {
@@ -189,6 +260,13 @@ public final class IOKitHIDScanner: PeripheralScanner, @unchecked Sendable {
                 continue
             }
             attachedKeys.insert(info.receiverKey)
+
+            if let driverFilter, !driverFilter(driver) {
+                continue
+            }
+            if let receiverKeys, !receiverKeys.contains(info.receiverKey) {
+                continue
+            }
 
             let dedupKey = "\(driver.driverID):\(info.receiverKey):\(info.usagePage):\(info.usage)"
             guard polledInterfaces.insert(dedupKey).inserted else { continue }

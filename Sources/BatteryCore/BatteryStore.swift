@@ -132,6 +132,35 @@ public final class BatteryStore {
         return records[deviceID]?.snapshot
     }
 
+    /// Applies targeted updates for specific device(s) (e.g. an unsolicited 0x0A sleep/wake push
+    /// or a fast single-driver dongle status read) without altering unrelated devices' states.
+    public func applyDeviceUpdates(
+        _ results: [DriverPollResult],
+        at date: Date = Date()
+    ) {
+        guard !results.isEmpty else { return }
+        var pendingAlerts: [LowBatteryAlert] = []
+        var didChange = false
+
+        lock.lock()
+        for item in results {
+            let (changed, alert) = applySingleItemLocked(item, at: date)
+            if changed { didChange = true }
+            if let alert { pendingAlerts.append(alert) }
+        }
+        if didChange {
+            saveCachedDevicesLocked()
+        }
+        lock.unlock()
+
+        if didChange {
+            onChange?()
+        }
+        for alert in pendingAlerts {
+            onAlert?(alert)
+        }
+    }
+
     public func applyPollResults(
         _ results: [DriverPollResult],
         attachedReceiverKeys: Set<String>,
@@ -144,48 +173,10 @@ public final class BatteryStore {
         var reportedIDs = Set<String>()
 
         for item in results {
-            let desc = item.descriptor
-            reportedIDs.insert(desc.id)
-
-            var record = records[desc.id] ?? DeviceRecord(
-                descriptor: desc,
-                state: .disconnected,
-                level: nil,
-                lastUpdated: nil,
-                history: [],
-                showInMenuBar: true
-            )
-            let before = record.snapshot
-            record.descriptor = desc
-
-            switch item.reading {
-            case .online(let level):
-                record.state = .online
-                record.level = level
-                record.lastUpdated = date
-                appendHistoryIfNeeded(&record.history, level: level, at: date)
-                if let alert = alertEvaluator.evaluate(
-                    device: desc,
-                    level: level,
-                    enabled: _lowBatteryAlertsEnabled
-                ) {
-                    pendingAlerts.append(alert)
-                }
-
-            case .onlinePendingLevel:
-                record.state = .online
-
-            case .asleep:
-                record.state = .asleep
-
-            case .notReady, .ignored:
-                break
-            }
-
-            if records[desc.id] == nil || record.snapshot != before {
-                didChange = true
-            }
-            records[desc.id] = record
+            reportedIDs.insert(item.descriptor.id)
+            let (changed, alert) = applySingleItemLocked(item, at: date)
+            if changed { didChange = true }
+            if let alert { pendingAlerts.append(alert) }
         }
 
         // Reconcile existing devices not directly returned in this poll pass.
@@ -218,6 +209,48 @@ public final class BatteryStore {
         for alert in pendingAlerts {
             onAlert?(alert)
         }
+    }
+
+    private func applySingleItemLocked(_ item: DriverPollResult, at date: Date) -> (Bool, LowBatteryAlert?) {
+        let desc = item.descriptor
+        let isNew = (records[desc.id] == nil)
+        var record = records[desc.id] ?? DeviceRecord(
+            descriptor: desc,
+            state: .disconnected,
+            level: nil,
+            lastUpdated: nil,
+            history: [],
+            showInMenuBar: true
+        )
+        let before = record.snapshot
+        record.descriptor = desc
+        var emittedAlert: LowBatteryAlert?
+
+        switch item.reading {
+        case .online(let level):
+            record.state = .online
+            record.level = level
+            record.lastUpdated = date
+            appendHistoryIfNeeded(&record.history, level: level, at: date)
+            emittedAlert = alertEvaluator.evaluate(
+                device: desc,
+                level: level,
+                enabled: _lowBatteryAlertsEnabled
+            )
+
+        case .onlinePendingLevel:
+            record.state = .online
+
+        case .asleep:
+            record.state = .asleep
+
+        case .notReady, .ignored:
+            break
+        }
+
+        let changed = isNew || (record.snapshot != before)
+        records[desc.id] = record
+        return (changed, emittedAlert)
     }
 
     public func markReceiverDisconnected(vendorID: Int, productID: Int) {

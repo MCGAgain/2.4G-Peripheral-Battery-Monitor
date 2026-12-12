@@ -5,13 +5,25 @@ import XCTest
 private final class MockScanner: PeripheralScanner, @unchecked Sendable {
     private let lock = NSLock()
     var scanCount = 0
+    var fastOnlyScanCount = 0
+    var targetedReceiverPolls: [Set<String>] = []
     var nextResults: [DriverPollResult] = []
     var nextAttached: Set<String> = []
 
-    func scanAndPoll(registry: DriverRegistry) -> (results: [DriverPollResult], attachedReceiverKeys: Set<String>) {
+    func scanAndPoll(
+        registry: DriverRegistry,
+        driverFilter: (@Sendable (any HIDBatteryDriver) -> Bool)?,
+        receiverKeys: Set<String>?
+    ) -> (results: [DriverPollResult], attachedReceiverKeys: Set<String>) {
         lock.lock()
         defer { lock.unlock() }
         scanCount += 1
+        if driverFilter != nil {
+            fastOnlyScanCount += 1
+        }
+        if let receiverKeys {
+            targetedReceiverPolls.append(receiverKeys)
+        }
         return (nextResults, nextAttached)
     }
 
@@ -19,6 +31,40 @@ private final class MockScanner: PeripheralScanner, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return scanCount
+    }
+
+    func getFastOnlyScanCount() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return fastOnlyScanCount
+    }
+
+    func getTargetedReceiverPolls() -> [Set<String>] {
+        lock.lock()
+        defer { lock.unlock() }
+        return targetedReceiverPolls
+    }
+}
+
+private final class StubActivitySource: InputActivitySource, @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [PeripheralKind: TimeInterval] = [
+        .keyboard: 120,
+        .mouse: 120,
+        .headset: 120,
+        .gamepad: 120,
+    ]
+
+    func setIdle(_ seconds: TimeInterval, for kind: PeripheralKind) {
+        lock.lock()
+        values[kind] = seconds
+        lock.unlock()
+    }
+
+    func secondsSinceLastActivity(for kind: PeripheralKind) -> TimeInterval {
+        lock.lock()
+        defer { lock.unlock() }
+        return values[kind] ?? 999
     }
 }
 
@@ -185,5 +231,82 @@ final class PollerTests: XCTestCase {
     func testDefaultLowPowerPollingCadence() {
         XCTAssertEqual(PeripheralPoller.defaultPollInterval, 300)
         XCTAssertEqual(PeripheralPoller.defaultLeeway, 30)
+        XCTAssertEqual(PeripheralPoller.defaultFastDongleInterval, 30)
+        XCTAssertEqual(PeripheralPoller.defaultWakeWatchInterval, 2.5)
+    }
+
+    func testAsleepWakeTimerDetectsKeyboardActivityAndRestoresOnlineAutomatically() {
+        let store = makeIsolatedStore()
+        let scanner = MockScanner()
+        let activity = StubActivitySource()
+
+        // Initial poll: keyboard is asleep, mouse is online
+        scanner.nextResults = [
+            DriverPollResult(descriptor: keyboard, reading: .asleep),
+            DriverPollResult(descriptor: mouse, reading: .online(level: 88)),
+        ]
+        scanner.nextAttached = [keyboard.receiverKey, mouse.receiverKey]
+
+        let poller = PeripheralPoller(
+            store: store,
+            scanner: scanner,
+            activitySource: activity,
+            pollInterval: 300,
+            leeway: 1,
+            fastDongleInterval: 300,
+            wakeWatchInterval: 0.04,
+            wakeSettleDelay: 0.02,
+            debounceInterval: 0,
+            enableHotPlugWatcher: false
+        )
+
+        let initExp = expectation(description: "initial asleep poll")
+        store.onChange = {
+            if store.snapshot(for: self.keyboard.id)?.state == .asleep {
+                initExp.fulfill()
+            }
+        }
+        poller.start()
+        wait(for: [initExp], timeout: 2.0)
+
+        // Now user presses a key on Akko Air 01 -> hardware wakes up
+        scanner.nextResults = [
+            DriverPollResult(descriptor: keyboard, reading: .online(level: 64)),
+        ]
+        let wakeExp = expectation(description: "automatic wake recovery")
+        store.onChange = {
+            if store.snapshot(for: self.keyboard.id)?.state == .online,
+               store.snapshot(for: self.keyboard.id)?.level == 64 {
+                wakeExp.fulfill()
+            }
+        }
+        activity.setIdle(0.2, for: .keyboard)
+        wait(for: [wakeExp], timeout: 2.0)
+
+        XCTAssertTrue(scanner.getTargetedReceiverPolls().contains([keyboard.receiverKey]))
+        poller.stop()
+    }
+
+    func testFastDongleStatusTimerPollsOnlyFastDrivers() {
+        let store = makeIsolatedStore()
+        let scanner = MockScanner()
+        scanner.nextResults = [DriverPollResult(descriptor: keyboard, reading: .online(level: 64))]
+        scanner.nextAttached = [keyboard.receiverKey]
+
+        let poller = PeripheralPoller(
+            store: store,
+            scanner: scanner,
+            pollInterval: 300,
+            leeway: 0.005,
+            fastDongleInterval: 0.05,
+            wakeWatchInterval: 10,
+            debounceInterval: 0,
+            enableHotPlugWatcher: false
+        )
+        poller.start()
+        Thread.sleep(forTimeInterval: 0.18)
+        poller.stop()
+
+        XCTAssertGreaterThanOrEqual(scanner.getFastOnlyScanCount(), 1)
     }
 }
