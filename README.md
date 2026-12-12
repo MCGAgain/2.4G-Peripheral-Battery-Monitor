@@ -36,7 +36,7 @@
 bash scripts/build-dmg.sh
 ```
 
-打包产物位于 `dist/BatteryMonitor-1.0.0-arm64.dmg`，双击打开后拖入 `Applications` 即可。
+打包产物位于 `dist/BatteryMonitor-*-arm64.dmg`，双击打开后拖入 `Applications` 即可。
 
 ### GitHub Actions 自动构建与发布 Release
 

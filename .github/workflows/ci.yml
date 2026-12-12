@@ -21,7 +21,7 @@ jobs:
 
       - name: Verify DMG artifact
         run: |
-          hdiutil verify dist/BatteryMonitor-1.0.0-arm64.dmg
+          hdiutil verify dist/BatteryMonitor-*-arm64.dmg
           codesign --verify --deep --strict build/BatteryMonitor.app
 
       - name: Upload DMG artifact

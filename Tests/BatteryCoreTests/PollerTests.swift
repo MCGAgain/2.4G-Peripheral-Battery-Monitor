@@ -181,4 +181,9 @@ final class PollerTests: XCTestCase {
         // Pump main runloop briefly so queued main-thread HID manager cleanup executes safely
         RunLoop.main.run(until: Date().addingTimeInterval(0.1))
     }
+
+    func testDefaultLowPowerPollingCadence() {
+        XCTAssertEqual(PeripheralPoller.defaultPollInterval, 300)
+        XCTAssertEqual(PeripheralPoller.defaultLeeway, 30)
+    }
 }

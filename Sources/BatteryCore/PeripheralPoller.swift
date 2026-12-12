@@ -9,8 +9,11 @@ private final class WeakPollerBox {
     }
 }
 
-/// Orchestrates low-power coalesced polling and USB HID hot-plug detection for all registered drivers.
+/// Orchestrates ultra-low-power coalesced polling and USB HID hot-plug detection for all registered drivers.
 public final class PeripheralPoller {
+    public static let defaultPollInterval: TimeInterval = 300
+    public static let defaultLeeway: TimeInterval = 30
+
     internal let usesSafeWeakHotPlugContext = true
     private let store: BatteryStore
     private let registry: DriverRegistry
@@ -20,7 +23,7 @@ public final class PeripheralPoller {
     private let debounceInterval: TimeInterval
     private let enableHotPlugWatcher: Bool
 
-    private let pollQueue = DispatchQueue(label: "io.github.batterymonitor.poller", qos: .utility)
+    private let pollQueue = DispatchQueue(label: "io.github.batterymonitor.poller", qos: .background)
     private let stateLock = NSLock()
 
     private var timer: DispatchSourceTimer?
@@ -38,8 +41,8 @@ public final class PeripheralPoller {
         store: BatteryStore,
         registry: DriverRegistry = .default,
         scanner: PeripheralScanner = IOKitHIDScanner(),
-        pollInterval: TimeInterval = 60,
-        leeway: TimeInterval = 10,
+        pollInterval: TimeInterval = PeripheralPoller.defaultPollInterval,
+        leeway: TimeInterval = PeripheralPoller.defaultLeeway,
         debounceInterval: TimeInterval = 5,
         enableHotPlugWatcher: Bool = true
     ) {

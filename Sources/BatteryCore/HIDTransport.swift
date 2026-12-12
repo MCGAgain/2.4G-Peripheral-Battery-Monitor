@@ -155,7 +155,7 @@ private final class IOKitHIDSession: HIDSession {
             if remaining <= 0 {
                 return nil
             }
-            CFRunLoopRunInMode(.defaultMode, min(0.05, remaining), true)
+            CFRunLoopRunInMode(.defaultMode, remaining, true)
         }
     }
 }
