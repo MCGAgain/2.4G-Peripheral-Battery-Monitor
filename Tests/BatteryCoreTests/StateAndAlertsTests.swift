@@ -203,4 +203,144 @@ final class StateAndAlertsTests: XCTestCase {
         XCTAssertEqual(history.first?.timestamp, base.addingTimeInterval(12 * 600))
         XCTAssertEqual(history.last?.timestamp, base.addingTimeInterval(59 * 600))
     }
+
+    func testRechargeableChargingInferenceEntersOnPlus2PercentAndExitsOnDropOrStall() {
+        let defaults = makeIsolatedDefaults()
+        let store = BatteryStore(defaults: defaults)
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+
+        // Baseline 60%
+        store.applyPollResults(
+            [DriverPollResult(descriptor: keyboard, reading: .online(level: 60))],
+            attachedReceiverKeys: [keyboard.receiverKey],
+            at: t0
+        )
+        XCTAssertEqual(store.snapshot(for: keyboard.id)?.isCharging, false)
+
+        // +1% jitter (60 -> 61) does NOT trigger charging
+        store.applyPollResults(
+            [DriverPollResult(descriptor: keyboard, reading: .online(level: 61))],
+            attachedReceiverKeys: [keyboard.receiverKey],
+            at: t0.addingTimeInterval(60)
+        )
+        XCTAssertEqual(store.snapshot(for: keyboard.id)?.isCharging, false)
+
+        // Real rise >= +2% above baseline (60 -> 65) enters charging
+        store.applyPollResults(
+            [DriverPollResult(descriptor: keyboard, reading: .online(level: 65))],
+            attachedReceiverKeys: [keyboard.receiverKey],
+            at: t0.addingTimeInterval(120)
+        )
+        XCTAssertEqual(store.snapshot(for: keyboard.id)?.isCharging, true)
+
+        // Continues rising (65 -> 68) stays charging
+        store.applyPollResults(
+            [DriverPollResult(descriptor: keyboard, reading: .online(level: 68))],
+            attachedReceiverKeys: [keyboard.receiverKey],
+            at: t0.addingTimeInterval(300)
+        )
+        XCTAssertEqual(store.snapshot(for: keyboard.id)?.isCharging, true)
+
+        // Unplugging cable: level stalls for >= 15 min -> exits charging
+        store.applyPollResults(
+            [DriverPollResult(descriptor: keyboard, reading: .online(level: 68))],
+            attachedReceiverKeys: [keyboard.receiverKey],
+            at: t0.addingTimeInterval(300 + 15 * 60)
+        )
+        XCTAssertEqual(store.snapshot(for: keyboard.id)?.isCharging, false)
+
+        // Re-enters charging on +3% rise (68 -> 71), then exits immediately on 1% drop (71 -> 70)
+        store.applyPollResults(
+            [DriverPollResult(descriptor: keyboard, reading: .online(level: 71))],
+            attachedReceiverKeys: [keyboard.receiverKey],
+            at: t0.addingTimeInterval(300 + 16 * 60)
+        )
+        XCTAssertEqual(store.snapshot(for: keyboard.id)?.isCharging, true)
+
+        store.applyPollResults(
+            [DriverPollResult(descriptor: keyboard, reading: .online(level: 70))],
+            attachedReceiverKeys: [keyboard.receiverKey],
+            at: t0.addingTimeInterval(300 + 17 * 60)
+        )
+        XCTAssertEqual(store.snapshot(for: keyboard.id)?.isCharging, false)
+    }
+
+    func testReplaceableBatteryJumpTriggersReplacementEventAndResetsHistory() {
+        let defaults = makeIsolatedDefaults()
+        let store = BatteryStore(defaults: defaults)
+        var replacedEvents: [BatteryReplacedEvent] = []
+        store.onBatteryReplaced = { replacedEvents.append($0) }
+
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+
+        // Old battery draining 30% -> 18%
+        store.applyPollResults(
+            [DriverPollResult(descriptor: mouse, reading: .online(level: 30))],
+            attachedReceiverKeys: [mouse.receiverKey],
+            at: t0
+        )
+        store.applyPollResults(
+            [DriverPollResult(descriptor: mouse, reading: .online(level: 18))],
+            attachedReceiverKeys: [mouse.receiverKey],
+            at: t0.addingTimeInterval(600)
+        )
+        XCTAssertEqual(store.snapshot(for: mouse.id)?.history.count, 2)
+
+        // Normal dry-cell voltage rebound (+3%: 18 -> 21) does NOT trigger replacement or charging
+        store.applyPollResults(
+            [DriverPollResult(descriptor: mouse, reading: .online(level: 21))],
+            attachedReceiverKeys: [mouse.receiverKey],
+            at: t0.addingTimeInterval(900)
+        )
+        XCTAssertTrue(replacedEvents.isEmpty)
+        XCTAssertEqual(store.snapshot(for: mouse.id)?.isCharging, false)
+
+        // User removes battery (0x0A asleep push) then inserts fresh AA battery -> 98% (+77% jump!)
+        store.applyDeviceUpdates(
+            [DriverPollResult(descriptor: mouse, reading: .asleep)],
+            at: t0.addingTimeInterval(950)
+        )
+        store.applyDeviceUpdates(
+            [DriverPollResult(descriptor: mouse, reading: .online(level: 98))],
+            at: t0.addingTimeInterval(960)
+        )
+
+        XCTAssertEqual(replacedEvents.count, 1)
+        XCTAssertEqual(replacedEvents[0].deviceID, mouse.id)
+        XCTAssertEqual(replacedEvents[0].previousLevel, 21)
+        XCTAssertEqual(replacedEvents[0].newLevel, 98)
+        // Dry-cell mouse never marks isCharging
+        XCTAssertEqual(store.snapshot(for: mouse.id)?.isCharging, false)
+        // History resets cleanly to the new battery's starting sample
+        XCTAssertEqual(store.snapshot(for: mouse.id)?.history.count, 1)
+        XCTAssertEqual(store.snapshot(for: mouse.id)?.history.first?.level, 98)
+    }
+
+    func testColdStartCachedLevelDoesNotFalselyTriggerChargingOnFirstLiveRead() {
+        let defaults = makeIsolatedDefaults()
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+
+        let firstStore = BatteryStore(defaults: defaults)
+        firstStore.applyPollResults(
+            [DriverPollResult(descriptor: keyboard, reading: .online(level: 60))],
+            attachedReceiverKeys: [keyboard.receiverKey],
+            at: t0
+        )
+
+        // Simulate app relaunch the next morning after charging overnight and unplugging at 100%
+        let relaunched = BatteryStore(defaults: defaults)
+        relaunched.applyPollResults(
+            [DriverPollResult(descriptor: keyboard, reading: .online(level: 100))],
+            attachedReceiverKeys: [keyboard.receiverKey],
+            at: t0.addingTimeInterval(36_000)
+        )
+        XCTAssertEqual(relaunched.snapshot(for: keyboard.id)?.isCharging, false)
+        // A repeated 100% poll also remains not charging
+        relaunched.applyPollResults(
+            [DriverPollResult(descriptor: keyboard, reading: .online(level: 100))],
+            attachedReceiverKeys: [keyboard.receiverKey],
+            at: t0.addingTimeInterval(36_060)
+        )
+        XCTAssertEqual(relaunched.snapshot(for: keyboard.id)?.isCharging, false)
+    }
 }

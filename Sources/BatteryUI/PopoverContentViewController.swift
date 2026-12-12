@@ -62,6 +62,8 @@ public final class PopoverContentViewController: NSViewController {
     private var switchToDeviceID: [ObjectIdentifier: String] = [:]
     private var removeButtonToDeviceID: [ObjectIdentifier: String] = [:]
     private var layoutButtonToLayout: [ObjectIdentifier: MenuBarLayout] = [:]
+    private var gaugesByDeviceID: [String: CircularGaugeView] = [:]
+    private var isPopoverVisible: Bool = false
 
     private static let timeFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -138,6 +140,17 @@ public final class PopoverContentViewController: NSViewController {
     public func removeManagedDevice(deviceID: String) {
         store.removeDevice(id: deviceID)
         reloadData()
+    }
+
+    public func setPopoverVisible(_ visible: Bool) {
+        isPopoverVisible = visible
+        for gauge in gaugesByDeviceID.values {
+            gauge.setAnimationsActive(visible)
+        }
+    }
+
+    public func playBatterySwapAnimation(deviceID: String, from oldLevel: Int, to newLevel: Int) {
+        gaugesByDeviceID[deviceID]?.playBatterySwapSweep(from: oldLevel, to: newLevel)
     }
 
     public func reloadData() {
@@ -313,6 +326,7 @@ public final class PopoverContentViewController: NSViewController {
     private func rebuildDashboard(devices: [DeviceSnapshot]) {
         clearStack(cardsGridStack)
         clearStack(detailsStack)
+        gaugesByDeviceID.removeAll()
 
         if devices.isEmpty {
             let emptyCard = SubtleCardView()
@@ -443,7 +457,9 @@ public final class PopoverContentViewController: NSViewController {
         stack.translatesAutoresizingMaskIntoConstraints = false
 
         let gauge = CircularGaugeView()
-        gauge.update(level: snapshot.level, state: snapshot.state)
+        gauge.update(level: snapshot.level, state: snapshot.state, isCharging: snapshot.isCharging)
+        gauge.setAnimationsActive(isPopoverVisible)
+        gaugesByDeviceID[snapshot.descriptor.id] = gauge
 
         let nameLabel = NSTextField(labelWithString: snapshot.descriptor.name)
         nameLabel.font = .systemFont(ofSize: 11.5, weight: .medium)
@@ -451,7 +467,7 @@ public final class PopoverContentViewController: NSViewController {
         nameLabel.lineBreakMode = .byTruncatingTail
         nameLabel.alignment = .center
 
-        let statusLabel = NSTextField(labelWithString: snapshot.state.localizedStatus)
+        let statusLabel = NSTextField(labelWithString: snapshot.localizedStatusLabel)
         statusLabel.font = .systemFont(ofSize: 10.5, weight: .regular)
         statusLabel.textColor = .secondaryLabelColor
         statusLabel.alignment = .center
@@ -491,7 +507,7 @@ public final class PopoverContentViewController: NSViewController {
         nameLabel.textColor = .labelColor
         nameLabel.lineBreakMode = .byTruncatingTail
 
-        let subLabel = NSTextField(labelWithString: "\(snapshot.descriptor.usbIdentifier) · \(snapshot.state.localizedStatus)")
+        let subLabel = NSTextField(labelWithString: "\(snapshot.descriptor.usbIdentifier) · \(snapshot.localizedStatusLabel)")
         subLabel.font = .monospacedDigitSystemFont(ofSize: 10, weight: .regular)
         subLabel.textColor = .secondaryLabelColor
         subLabel.lineBreakMode = .byTruncatingTail

@@ -165,5 +165,20 @@ final class MenuBarRendererTests: XCTestCase {
             MenuBarRenderer.renderKey(devices: a, layout: .ringWithIconAndPercent),
             MenuBarRenderer.renderKey(devices: a, layout: .compactStacked)
         )
+
+        let charging = [DeviceSnapshot(descriptor: keyboard, state: .online, level: 64, lastUpdated: t2, history: [], isCharging: true)]
+        XCTAssertNotEqual(
+            MenuBarRenderer.renderKey(devices: a, layout: .ringWithIconAndPercent),
+            MenuBarRenderer.renderKey(devices: charging, layout: .ringWithIconAndPercent)
+        )
+
+        // Charging state renders valid zero-background template images across all 3 layouts
+        for layout in MenuBarLayout.allCases {
+            let img = MenuBarRenderer.renderImage(devices: charging, layout: layout)
+            XCTAssertTrue(img.isTemplate)
+            let stats = rasterizeAlphaStats(img)
+            XCTAssertEqual(stats.cornerAlphas, [0, 0, 0, 0])
+            XCTAssertGreaterThan(stats.nonZeroPixels, 20)
+        }
     }
 }

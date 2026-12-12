@@ -230,4 +230,50 @@ final class PopoverAndIntegrationsTests: XCTestCase {
         XCTAssertEqual(authRequestCount, 1)
         XCTAssertEqual(deliveredTitles.count, 3)
     }
+
+    func testPopoverShowsChargingStatusAndTearsDownPulseAnimationOnClose() {
+        let store = makeIsolatedStore()
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        store.applyPollResults(
+            [DriverPollResult(descriptor: keyboard, reading: .online(level: 60))],
+            attachedReceiverKeys: [keyboard.receiverKey],
+            at: t0
+        )
+        store.applyPollResults(
+            [DriverPollResult(descriptor: keyboard, reading: .online(level: 65))],
+            attachedReceiverKeys: [keyboard.receiverKey],
+            at: t0.addingTimeInterval(60)
+        )
+        XCTAssertEqual(store.snapshot(for: keyboard.id)?.isCharging, true)
+
+        let vc = PopoverContentViewController(
+            store: store,
+            onRefresh: {},
+            onToggleLoginItem: { _ in true },
+            loginItemStatus: { (false, nil) },
+            onQuit: {}
+        )
+        let panelController = FloatingPanelController(contentViewController: vc)
+        panelController.showForTesting()
+
+        let texts = collectLabels(in: vc.view).joined(separator: " | ")
+        XCTAssertTrue(texts.contains("2.4G · 充电中"), "Charging device should show charging status in popover, got: \(texts)")
+        for forbidden in ["60s", "60秒", "每 60", "轮询"] {
+            XCTAssertFalse(texts.contains(forbidden))
+        }
+
+        func findGauges(in view: NSView) -> [CircularGaugeView] {
+            var found: [CircularGaugeView] = []
+            if let g = view as? CircularGaugeView { found.append(g) }
+            for child in view.subviews { found.append(contentsOf: findGauges(in: child)) }
+            return found
+        }
+
+        let gauges = findGauges(in: vc.view)
+        XCTAssertEqual(gauges.count, 1)
+        XCTAssertTrue(gauges[0].isChargingPulseActiveForTesting, "Charging pulse should animate while popover is visible")
+
+        panelController.close()
+        XCTAssertFalse(gauges[0].isChargingPulseActiveForTesting, "Charging pulse must tear down immediately on popover close for 0% idle GPU")
+    }
 }

@@ -7,12 +7,14 @@ public struct MenuBarItemRenderKey: Equatable, Sendable {
     public let kind: PeripheralKind
     public let level: Int?
     public let state: ConnectionState
+    public let isCharging: Bool
 
-    public init(id: String, kind: PeripheralKind, level: Int?, state: ConnectionState) {
+    public init(id: String, kind: PeripheralKind, level: Int?, state: ConnectionState, isCharging: Bool = false) {
         self.id = id
         self.kind = kind
         self.level = level
         self.state = state
+        self.isCharging = isCharging
     }
 }
 
@@ -38,25 +40,30 @@ public enum MenuBarRenderer {
                     id: snap.descriptor.id,
                     kind: snap.descriptor.kind,
                     level: snap.state == .disconnected ? nil : snap.level,
-                    state: snap.state
+                    state: snap.state,
+                    isCharging: snap.state == .online && snap.isCharging
                 )
             },
             layout: layout
         )
     }
 
-    public static func renderImage(devices: [DeviceSnapshot], layout: MenuBarLayout) -> NSImage {
+    public static func renderImage(
+        devices: [DeviceSnapshot],
+        layout: MenuBarLayout,
+        overrideLevels: [String: Int] = [:]
+    ) -> NSImage {
         guard !devices.isEmpty else {
             return renderEmptyPlaceholder()
         }
 
         switch layout {
         case .ringWithIconAndPercent:
-            return renderRingWithIconAndPercent(devices: devices)
+            return renderRingWithIconAndPercent(devices: devices, overrideLevels: overrideLevels)
         case .compactStacked:
-            return renderCompactStacked(devices: devices)
+            return renderCompactStacked(devices: devices, overrideLevels: overrideLevels)
         case .letterAndRingDigits:
-            return renderLetterAndRingDigits(devices: devices)
+            return renderLetterAndRingDigits(devices: devices, overrideLevels: overrideLevels)
         }
     }
 
@@ -90,14 +97,17 @@ public enum MenuBarRenderer {
 
     // MARK: - Layout 1: Ring with centered mini glyph + percentage side-by-side
 
-    private static func renderRingWithIconAndPercent(devices: [DeviceSnapshot]) -> NSImage {
+    private static func renderRingWithIconAndPercent(
+        devices: [DeviceSnapshot],
+        overrideLevels: [String: Int]
+    ) -> NSImage {
         let font = NSFont.monospacedDigitSystemFont(ofSize: 11.0, weight: .medium)
         let sidePad: CGFloat = 3.0
         let ringDiameter: CGFloat = 15.0
         let ringToTextGap: CGFloat = 3.5
         let itemGap: CGFloat = 8.0
 
-        let labels = devices.map { percentageLabel(for: $0) }
+        let labels = devices.map { percentageLabel(for: $0, overrideLevels: overrideLevels) }
         let labelWidths = labels.map { measureTextWidth($0, font: font) }
 
         var totalWidth = sidePad * 2
@@ -118,7 +128,7 @@ public enum MenuBarRenderer {
             for (idx, snap) in devices.enumerated() {
                 let alpha = groupAlpha(for: snap)
                 let center = CGPoint(x: x + ringDiameter / 2, y: cy)
-                let displayLevel = (snap.state == .disconnected) ? nil : snap.level
+                let displayLevel = effectiveLevel(for: snap, overrideLevels: overrideLevels)
 
                 drawRing(
                     in: ctx,
@@ -128,7 +138,11 @@ public enum MenuBarRenderer {
                     level: displayLevel,
                     groupAlpha: alpha
                 )
-                drawMiniGlyph(snap.descriptor.kind, in: ctx, center: center, alpha: alpha)
+                if snap.state == .online && snap.isCharging {
+                    drawChargingBolt(in: ctx, center: center, height: 7.4, alpha: alpha)
+                } else {
+                    drawMiniGlyph(snap.descriptor.kind, in: ctx, center: center, alpha: alpha)
+                }
 
                 let textX = x + ringDiameter + ringToTextGap
                 drawText(labels[idx], font: font, alpha: alpha, atLeft: textX, centerY: cy)
@@ -143,7 +157,10 @@ public enum MenuBarRenderer {
 
     // MARK: - Layout 2: Compact stacked two-row layout
 
-    private static func renderCompactStacked(devices: [DeviceSnapshot]) -> NSImage {
+    private static func renderCompactStacked(
+        devices: [DeviceSnapshot],
+        overrideLevels: [String: Int]
+    ) -> NSImage {
         let codeFont = NSFont.systemFont(ofSize: 7.2, weight: .bold)
         let valFont = NSFont.monospacedDigitSystemFont(ofSize: 8.8, weight: .semibold)
         let sidePad: CGFloat = 3.0
@@ -167,7 +184,7 @@ public enum MenuBarRenderer {
 
         let colWidths: [CGFloat] = columns.map { pair in
             let maxValWidth = pair
-                .map { measureTextWidth(percentageLabel(for: $0), font: valFont) }
+                .map { measureTextWidth(percentageLabel(for: $0, overrideLevels: overrideLevels), font: valFont) }
                 .max() ?? 20
             return codeWidth + ringDiameter + ringGap + maxValWidth
         }
@@ -187,15 +204,19 @@ public enum MenuBarRenderer {
                 for (rowIdx, snap) in pair.enumerated() {
                     let cy = rowYs[rowIdx]
                     let alpha = groupAlpha(for: snap)
-                    let displayLevel = (snap.state == .disconnected) ? nil : snap.level
+                    let displayLevel = effectiveLevel(for: snap, overrideLevels: overrideLevels)
 
-                    drawText(
-                        snap.descriptor.kind.shortCode,
-                        font: codeFont,
-                        alpha: alpha * 0.72,
-                        atLeft: colX,
-                        centerY: cy
-                    )
+                    if snap.state == .online && snap.isCharging {
+                        drawChargingBolt(in: ctx, center: CGPoint(x: colX + 3.4, y: cy), height: 7.0, alpha: alpha)
+                    } else {
+                        drawText(
+                            snap.descriptor.kind.shortCode,
+                            font: codeFont,
+                            alpha: alpha * 0.72,
+                            atLeft: colX,
+                            centerY: cy
+                        )
+                    }
 
                     let ringCenter = CGPoint(x: colX + codeWidth + ringDiameter / 2, y: cy)
                     drawRing(
@@ -208,7 +229,7 @@ public enum MenuBarRenderer {
                     )
 
                     drawText(
-                        percentageLabel(for: snap),
+                        percentageLabel(for: snap, overrideLevels: overrideLevels),
                         font: valFont,
                         alpha: alpha,
                         atLeft: colX + codeWidth + ringDiameter + ringGap,
@@ -226,7 +247,10 @@ public enum MenuBarRenderer {
 
     // MARK: - Layout 3: Minimal K/M letter + ring with centered digits inside
 
-    private static func renderLetterAndRingDigits(devices: [DeviceSnapshot]) -> NSImage {
+    private static func renderLetterAndRingDigits(
+        devices: [DeviceSnapshot],
+        overrideLevels: [String: Int]
+    ) -> NSImage {
         let codeFont = NSFont.systemFont(ofSize: 8.0, weight: .bold)
         let sidePad: CGFloat = 3.0
         let codeWidth: CGFloat = 8.5
@@ -247,15 +271,19 @@ public enum MenuBarRenderer {
 
             for snap in devices {
                 let alpha = groupAlpha(for: snap)
-                let displayLevel = (snap.state == .disconnected) ? nil : snap.level
+                let displayLevel = effectiveLevel(for: snap, overrideLevels: overrideLevels)
 
-                drawText(
-                    snap.descriptor.kind.shortCode,
-                    font: codeFont,
-                    alpha: alpha * 0.72,
-                    atLeft: x,
-                    centerY: cy
-                )
+                if snap.state == .online && snap.isCharging {
+                    drawChargingBolt(in: ctx, center: CGPoint(x: x + 3.6, y: cy), height: 8.4, alpha: alpha)
+                } else {
+                    drawText(
+                        snap.descriptor.kind.shortCode,
+                        font: codeFont,
+                        alpha: alpha * 0.72,
+                        atLeft: x,
+                        centerY: cy
+                    )
+                }
 
                 let center = CGPoint(x: x + codeWidth + ringDiameter / 2, y: cy)
                 drawRing(
@@ -293,6 +321,11 @@ public enum MenuBarRenderer {
 
     // MARK: - Drawing Primitives
 
+    private static func effectiveLevel(for snapshot: DeviceSnapshot, overrideLevels: [String: Int]) -> Int? {
+        guard snapshot.state != .disconnected else { return nil }
+        return overrideLevels[snapshot.descriptor.id] ?? snapshot.level
+    }
+
     private static func groupAlpha(for snapshot: DeviceSnapshot) -> CGFloat {
         switch snapshot.state {
         case .online:
@@ -302,11 +335,31 @@ public enum MenuBarRenderer {
         }
     }
 
-    private static func percentageLabel(for snapshot: DeviceSnapshot) -> String {
-        guard snapshot.state != .disconnected, let level = snapshot.level else {
+    private static func percentageLabel(for snapshot: DeviceSnapshot, overrideLevels: [String: Int]) -> String {
+        guard let level = effectiveLevel(for: snapshot, overrideLevels: overrideLevels) else {
             return "--"
         }
         return "\(level)%"
+    }
+
+    private static func drawChargingBolt(in ctx: CGContext, center: CGPoint, height: CGFloat, alpha: CGFloat) {
+        ctx.saveGState()
+        let h = height
+        let w = height * 0.56
+        let path = CGMutablePath()
+        // Crisp monochrome lightning bolt in AppKit non-flipped coordinates (y grows upward)
+        path.move(to: CGPoint(x: center.x + w * 0.14, y: center.y + h * 0.50))
+        path.addLine(to: CGPoint(x: center.x - w * 0.48, y: center.y - h * 0.04))
+        path.addLine(to: CGPoint(x: center.x - w * 0.02, y: center.y - h * 0.04))
+        path.addLine(to: CGPoint(x: center.x - w * 0.16, y: center.y - h * 0.50))
+        path.addLine(to: CGPoint(x: center.x + w * 0.48, y: center.y + h * 0.06))
+        path.addLine(to: CGPoint(x: center.x + w * 0.02, y: center.y + h * 0.06))
+        path.closeSubpath()
+
+        ctx.setFillColor(NSColor.black.withAlphaComponent(alpha).cgColor)
+        ctx.addPath(path)
+        ctx.fillPath()
+        ctx.restoreGState()
     }
 
     private static func drawRing(

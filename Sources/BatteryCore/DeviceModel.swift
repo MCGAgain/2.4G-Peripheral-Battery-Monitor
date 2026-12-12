@@ -90,6 +90,20 @@ public struct DeviceDescriptor: Codable, Equatable, Hashable, Sendable {
     }
 }
 
+public struct BatteryReplacedEvent: Equatable, Sendable {
+    public let deviceID: String
+    public let deviceName: String
+    public let previousLevel: Int
+    public let newLevel: Int
+
+    public init(deviceID: String, deviceName: String, previousLevel: Int, newLevel: Int) {
+        self.deviceID = deviceID
+        self.deviceName = deviceName
+        self.previousLevel = previousLevel
+        self.newLevel = newLevel
+    }
+}
+
 public struct DeviceSnapshot: Equatable, Sendable {
     public let descriptor: DeviceDescriptor
     public let state: ConnectionState
@@ -97,6 +111,7 @@ public struct DeviceSnapshot: Equatable, Sendable {
     public let lastUpdated: Date?
     public let history: [BatterySample]
     public let showInMenuBar: Bool
+    public let isCharging: Bool
 
     public init(
         descriptor: DeviceDescriptor,
@@ -104,7 +119,8 @@ public struct DeviceSnapshot: Equatable, Sendable {
         level: Int?,
         lastUpdated: Date?,
         history: [BatterySample],
-        showInMenuBar: Bool = true
+        showInMenuBar: Bool = true,
+        isCharging: Bool = false
     ) {
         self.descriptor = descriptor
         self.state = state
@@ -112,6 +128,14 @@ public struct DeviceSnapshot: Equatable, Sendable {
         self.lastUpdated = lastUpdated
         self.history = history
         self.showInMenuBar = showInMenuBar
+        self.isCharging = isCharging
+    }
+
+    public var localizedStatusLabel: String {
+        if state == .online && isCharging {
+            return "2.4G · 充电中"
+        }
+        return state.localizedStatus
     }
 }
 

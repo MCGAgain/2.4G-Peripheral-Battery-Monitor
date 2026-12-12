@@ -25,7 +25,8 @@ let package = Package(
             dependencies: ["BatteryCore"],
             path: "Sources/BatteryUI",
             linkerSettings: [
-                .linkedFramework("AppKit")
+                .linkedFramework("AppKit"),
+                .linkedFramework("QuartzCore")
             ]
         ),
         .executableTarget(

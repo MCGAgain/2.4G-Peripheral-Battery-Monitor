@@ -82,6 +82,13 @@ final class SystemIntegrations: NSObject, UNUserNotificationCenterDelegate {
         notificationCoordinator?.enqueue(title: alert.title, body: alert.body)
     }
 
+    func postBatteryReplacedNotice(_ event: BatteryReplacedEvent) {
+        notificationCoordinator?.enqueue(
+            title: "\(event.deviceName) 已更换电池",
+            body: "当前电量 \(event.newLevel)%"
+        )
+    }
+
     func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification,

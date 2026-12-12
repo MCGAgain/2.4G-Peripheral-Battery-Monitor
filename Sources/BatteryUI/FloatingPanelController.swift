@@ -160,12 +160,15 @@ public final class FloatingPanelController {
         positionPanel(relativeTo: button)
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
+        contentController.setPopoverVisible(true)
         installEventMonitors()
     }
 
     internal func showForTesting() {
         contentController.showDashboard()
+        panel.contentView?.layoutSubtreeIfNeeded()
         panel.orderFrontRegardless()
+        contentController.setPopoverVisible(true)
         installEventMonitors()
     }
 
@@ -179,6 +182,7 @@ public final class FloatingPanelController {
 
     private func close(restoreFocus: Bool) {
         removeEventMonitors()
+        contentController.setPopoverVisible(false)
         if panel.isVisible {
             panel.orderOut(nil)
         }
