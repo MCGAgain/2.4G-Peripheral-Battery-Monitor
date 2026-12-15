@@ -178,6 +178,7 @@ public final class PopoverContentViewController: NSViewController {
     private let onPickFilesForQuickDrop: (() -> Void)?
     private let shareTargetAvailability: (ShareTargetID) -> ShareTargetAvailability
     private let onOpenSharingSettings: (() -> Void)?
+    private let onOpenShareHostApp: ((ShareTargetID) -> Void)?
 
     public var onPreferredSizeChanged: (() -> Void)?
 
@@ -209,6 +210,7 @@ public final class PopoverContentViewController: NSViewController {
     private var removeButtonToDeviceID: [ObjectIdentifier: String] = [:]
     private var layoutButtonToLayout: [ObjectIdentifier: MenuBarLayout] = [:]
     private var switchToShareTarget: [ObjectIdentifier: ShareTargetID] = [:]
+    private var openAppButtonToShareTarget: [ObjectIdentifier: ShareTargetID] = [:]
     private var gaugesByDeviceID: [String: CircularGaugeView] = [:]
     private var isPopoverVisible: Bool = false
 
@@ -226,7 +228,8 @@ public final class PopoverContentViewController: NSViewController {
         onQuit: @escaping () -> Void,
         onPickFilesForQuickDrop: (() -> Void)? = nil,
         shareTargetAvailability: @escaping (ShareTargetID) -> ShareTargetAvailability = { _ in .ready },
-        onOpenSharingSettings: (() -> Void)? = nil
+        onOpenSharingSettings: (() -> Void)? = nil,
+        onOpenShareHostApp: ((ShareTargetID) -> Void)? = nil
     ) {
         self.store = store
         self.onRefresh = onRefresh
@@ -236,6 +239,7 @@ public final class PopoverContentViewController: NSViewController {
         self.onPickFilesForQuickDrop = onPickFilesForQuickDrop
         self.shareTargetAvailability = shareTargetAvailability
         self.onOpenSharingSettings = onOpenSharingSettings
+        self.onOpenShareHostApp = onOpenShareHostApp
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -598,6 +602,7 @@ public final class PopoverContentViewController: NSViewController {
         removeButtonToDeviceID.removeAll()
         layoutButtonToLayout.removeAll()
         switchToShareTarget.removeAll()
+        openAppButtonToShareTarget.removeAll()
 
         if devices.isEmpty {
             let empty = NSTextField(labelWithString: "插入 2.4G 接收器后自动发现设备")
@@ -640,11 +645,30 @@ public final class PopoverContentViewController: NSViewController {
 
         shareTargetsStack.isHidden = !store.quickDropEnabled
         if store.quickDropEnabled {
-            for target in ShareTargetID.allCases {
+            for target in ShareTargetID.nativeTargets {
                 let row = makeShareTargetSettingRow(for: target)
                 shareTargetsStack.addArrangedSubview(row)
                 row.widthAnchor.constraint(equalTo: shareTargetsStack.widthAnchor).isActive = true
             }
+
+            let expHeader = NSTextField(labelWithString: "实验性")
+            expHeader.font = .systemFont(ofSize: 10, weight: .semibold)
+            expHeader.textColor = .tertiaryLabelColor
+            shareTargetsStack.addArrangedSubview(expHeader)
+            shareTargetsStack.setCustomSpacing(4, after: expHeader)
+
+            for target in ShareTargetID.experimentalTargets {
+                let row = makeShareTargetSettingRow(for: target)
+                shareTargetsStack.addArrangedSubview(row)
+                row.widthAnchor.constraint(equalTo: shareTargetsStack.widthAnchor).isActive = true
+            }
+
+            let expFootnote = NSTextField(wrappingLabelWithString: "需先打开对应软件并连接手机；OPPO 暂不支持文件夹。")
+            expFootnote.font = .systemFont(ofSize: 9.5, weight: .regular)
+            expFootnote.textColor = .tertiaryLabelColor
+            expFootnote.translatesAutoresizingMaskIntoConstraints = false
+            shareTargetsStack.addArrangedSubview(expFootnote)
+            expFootnote.widthAnchor.constraint(equalTo: shareTargetsStack.widthAnchor).isActive = true
         }
     }
 
@@ -668,11 +692,26 @@ public final class PopoverContentViewController: NSViewController {
         nameLabel.font = .systemFont(ofSize: 11.5, weight: .medium)
         nameLabel.textColor = .labelColor
 
+        let titleContainer: NSView
+        if target.isExperimental {
+            let titleRow = NSStackView()
+            titleRow.orientation = .horizontal
+            titleRow.alignment = .centerY
+            titleRow.spacing = 4
+
+            let badge = makeExperimentalTagView()
+            titleRow.addArrangedSubview(nameLabel)
+            titleRow.addArrangedSubview(badge)
+            titleContainer = titleRow
+        } else {
+            titleContainer = nameLabel
+        }
+
         let statusLabel = NSTextField(labelWithString: "\(target.subtitle) · \(availability.localizedStatusLabel)")
         statusLabel.font = .systemFont(ofSize: 10, weight: .regular)
         statusLabel.textColor = .secondaryLabelColor
 
-        textStack.addArrangedSubview(nameLabel)
+        textStack.addArrangedSubview(titleContainer)
         textStack.addArrangedSubview(statusLabel)
 
         let spacer = NSView()
@@ -691,6 +730,18 @@ public final class PopoverContentViewController: NSViewController {
             enableBtn.target = self
             enableBtn.action = #selector(handleOpenSharingSettingsClicked)
             row.addArrangedSubview(enableBtn)
+        } else if (availability == .appNotRunning || availability == .deviceNotConnected),
+                  onOpenShareHostApp != nil {
+            let openBtn = NSButton()
+            openBtn.bezelStyle = .inline
+            openBtn.isBordered = false
+            openBtn.title = "打开"
+            openBtn.font = .systemFont(ofSize: 10.5, weight: .medium)
+            openBtn.contentTintColor = .controlAccentColor
+            openBtn.target = self
+            openBtn.action = #selector(handleOpenShareHostAppClicked(_:))
+            openAppButtonToShareTarget[ObjectIdentifier(openBtn)] = target
+            row.addArrangedSubview(openBtn)
         }
 
         let toggle = NSSwitch()
@@ -704,12 +755,30 @@ public final class PopoverContentViewController: NSViewController {
 
         card.addSubview(row)
         NSLayoutConstraint.activate([
-            row.topAnchor.constraint(equalTo: card.topAnchor, constant: 6),
-            row.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -6),
+            row.topAnchor.constraint(equalTo: card.topAnchor, constant: 5),
+            row.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -5),
             row.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 8),
             row.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -8),
         ])
         return card
+    }
+
+    private func makeExperimentalTagView() -> NSView {
+        let pill = SubtleCardView()
+        pill.layer?.cornerRadius = 3.5
+
+        let label = NSTextField(labelWithString: "实验")
+        label.font = .systemFont(ofSize: 8.5, weight: .medium)
+        label.textColor = .secondaryLabelColor
+        label.translatesAutoresizingMaskIntoConstraints = false
+        pill.addSubview(label)
+        NSLayoutConstraint.activate([
+            label.topAnchor.constraint(equalTo: pill.topAnchor, constant: 1),
+            label.bottomAnchor.constraint(equalTo: pill.bottomAnchor, constant: -1),
+            label.leadingAnchor.constraint(equalTo: pill.leadingAnchor, constant: 4),
+            label.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -4),
+        ])
+        return pill
     }
 
     private func makeDeviceCard(for snapshot: DeviceSnapshot) -> NSView {
@@ -1007,5 +1076,10 @@ public final class PopoverContentViewController: NSViewController {
 
     @objc private func handleOpenSharingSettingsClicked() {
         onOpenSharingSettings?()
+    }
+
+    @objc private func handleOpenShareHostAppClicked(_ sender: NSButton) {
+        guard let target = openAppButtonToShareTarget[ObjectIdentifier(sender)] else { return }
+        onOpenShareHostApp?(target)
     }
 }

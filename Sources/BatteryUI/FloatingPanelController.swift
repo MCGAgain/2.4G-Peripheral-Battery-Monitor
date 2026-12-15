@@ -52,6 +52,10 @@ internal final class BorderedVibrancyView: NSVisualEffectView {
     }
 }
 
+private final class FlippedClipView: NSClipView {
+    override var isFlipped: Bool { true }
+}
+
 internal final class NonActivatingPanel: NSPanel {
     var onCancel: (() -> Void)?
 
@@ -70,6 +74,7 @@ public final class FloatingPanelController {
 
     private let panel: NonActivatingPanel
     private let vibrancyView: BorderedVibrancyView
+    private let scrollView: NSScrollView
     private let contentController: PopoverContentViewController
     private var anchorButton: NSStatusBarButton?
     private var previousFrontmostApp: NSRunningApplication?
@@ -113,16 +118,34 @@ public final class FloatingPanelController {
         self.vibrancyView = vibrancy
         rootContainer.addSubview(vibrancy)
 
+        let scroll = NSScrollView(frame: initialRect)
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = false
+        scroll.autohidesScrollers = true
+        scroll.scrollerStyle = .overlay
+        let clipView = FlippedClipView()
+        clipView.drawsBackground = false
+        scroll.contentView = clipView
+        self.scrollView = scroll
+        vibrancy.addSubview(scroll)
+
         contentViewController.loadView()
         let contentView = contentViewController.view
         contentView.translatesAutoresizingMaskIntoConstraints = false
-        vibrancy.addSubview(contentView)
+        scroll.documentView = contentView
 
         NSLayoutConstraint.activate([
-            contentView.topAnchor.constraint(equalTo: vibrancy.topAnchor),
-            contentView.bottomAnchor.constraint(equalTo: vibrancy.bottomAnchor),
-            contentView.leadingAnchor.constraint(equalTo: vibrancy.leadingAnchor),
-            contentView.trailingAnchor.constraint(equalTo: vibrancy.trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: vibrancy.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: vibrancy.bottomAnchor),
+            scroll.leadingAnchor.constraint(equalTo: vibrancy.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: vibrancy.trailingAnchor),
+            contentView.topAnchor.constraint(equalTo: clipView.topAnchor),
+            contentView.leadingAnchor.constraint(equalTo: clipView.leadingAnchor),
+            contentView.trailingAnchor.constraint(equalTo: clipView.trailingAnchor),
+            contentView.widthAnchor.constraint(equalTo: scroll.widthAnchor),
         ])
 
         panel.contentView = rootContainer
@@ -157,7 +180,7 @@ public final class FloatingPanelController {
         }
 
         contentController.showDashboard()
-        positionPanel(relativeTo: button)
+        positionPanel(relativeTo: button, resetScroll: true)
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
         contentController.setPopoverVisible(true)
@@ -195,24 +218,31 @@ public final class FloatingPanelController {
 
     private func updateFrameIfVisible() {
         guard panel.isVisible, let button = anchorButton else { return }
-        positionPanel(relativeTo: button)
+        positionPanel(relativeTo: button, resetScroll: false)
     }
 
-    private func positionPanel(relativeTo button: NSStatusBarButton) {
+    private func positionPanel(relativeTo button: NSStatusBarButton, resetScroll: Bool) {
         guard let buttonWindow = button.window else { return }
         let buttonFrameInScreen = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
         let screenFrame = (buttonWindow.screen ?? NSScreen.main)?.visibleFrame ?? NSScreen.screens.first?.visibleFrame ?? .zero
 
         let width = PopoverContentViewController.preferredWidth
-        let height = contentController.fittingHeight()
+        let fittingHeight = contentController.fittingHeight()
 
         let margin: CGFloat = 8
+        let maxAvailableHeight = max(240, floor(buttonFrameInScreen.minY - screenFrame.minY - margin - 5))
+        let height = min(fittingHeight, maxAvailableHeight)
+
         var originX = buttonFrameInScreen.midX - width / 2.0
         originX = min(originX, screenFrame.maxX - width - margin)
         originX = max(originX, screenFrame.minX + margin)
 
         let originY = max(screenFrame.minY + margin, buttonFrameInScreen.minY - height - 5)
         panel.setFrame(NSRect(x: round(originX), y: round(originY), width: width, height: height), display: true)
+        if resetScroll {
+            scrollView.contentView.scroll(to: .zero)
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+        }
         panel.invalidateShadow()
     }
 

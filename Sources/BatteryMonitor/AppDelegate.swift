@@ -27,6 +27,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.accessory)
         integrations.setupNotifications()
 
+        shareDispatcher.onUserFeedback = { [weak self] title, body in
+            DispatchQueue.main.async {
+                self?.integrations.postQuickDropNotice(title: title, body: body)
+            }
+        }
+
         let dropController = DropPanelController(store: store, dispatcher: shareDispatcher)
         dropController.onWillOpen = { [weak self] in
             self?.panelController?.close()
@@ -74,6 +80,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             onOpenSharingSettings: { [weak self] in
                 self?.shareDispatcher.openSharingExtensionSettings()
+            },
+            onOpenShareHostApp: { [weak self] target in
+                self?.shareDispatcher.openHostApplication(for: target)
             }
         )
         popoverContent = contentVC

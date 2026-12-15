@@ -35,10 +35,61 @@ private final class DropPanelContainerView: NSView {
     }
 }
 
+// MARK: - Subtle Experimental Capsule Badge
+
+private final class ExperimentalBadgeView: NSView {
+    private let label = NSTextField(labelWithString: "实验")
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        layer?.cornerRadius = 3.5
+        layer?.masksToBounds = true
+
+        label.font = .systemFont(ofSize: 8.5, weight: .medium)
+        label.textColor = .secondaryLabelColor
+        label.alignment = .center
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+
+        NSLayoutConstraint.activate([
+            label.topAnchor.constraint(equalTo: topAnchor, constant: 1),
+            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -1),
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+        ])
+        updateColors()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColors()
+    }
+
+    private func updateColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.085).cgColor
+        }
+    }
+}
+
 // MARK: - Reusable Target Drop Card
 
 private final class DropTargetCardView: NSView {
+    enum LayoutStyle {
+        /// Standard tall vertical tile used for native macOS Share Extensions (AirDrop, 小米, 鸿蒙, 荣耀).
+        case verticalTile
+        /// Sleek horizontal pill card used for experimental desktop suites (vivo, OPPO).
+        case compactHorizontal
+    }
+
     let targetID: ShareTargetID
+    private let layoutStyle: LayoutStyle
 
     var onDragEntered: ((ShareTargetID) -> Void)?
     var onDragExited: ((ShareTargetID) -> Void)?
@@ -49,14 +100,16 @@ private final class DropTargetCardView: NSView {
     private let titleLabel = NSTextField(labelWithString: "")
     private let subtitleLabel = NSTextField(labelWithString: "")
     private let badgeLabel = NSTextField(labelWithString: "")
+    private let experimentalBadge = ExperimentalBadgeView()
 
     private var availability: ShareTargetAvailability = .ready
     private var isDragHighlighted: Bool = false
     private var isPointerHovered: Bool = false
     private var trackingArea: NSTrackingArea?
 
-    init(targetID: ShareTargetID) {
+    init(targetID: ShareTargetID, layoutStyle: LayoutStyle) {
         self.targetID = targetID
+        self.layoutStyle = layoutStyle
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
@@ -83,22 +136,40 @@ private final class DropTargetCardView: NSView {
     func configure(
         icon: NSImage,
         availability: ShareTargetAvailability,
+        detailSubtitle: String?,
         shortcutNumber: Int?
     ) {
         self.availability = availability
         iconView.image = icon
         titleLabel.stringValue = targetID.displayName
+        experimentalBadge.isHidden = !targetID.isExperimental
 
         switch availability {
         case .ready:
-            subtitleLabel.stringValue = targetID.subtitle
+            subtitleLabel.stringValue = detailSubtitle ?? targetID.subtitle
             alphaValue = 1.0
         case .extensionDisabled:
             subtitleLabel.stringValue = "未启用 · 点击开启"
             alphaValue = 0.58
+        case .appNotRunning:
+            subtitleLabel.stringValue = "未启动 · 点击打开"
+            alphaValue = 0.62
+        case .deviceNotConnected:
+            subtitleLabel.stringValue = "未连设备 · 点击打开"
+            alphaValue = 0.68
         case .notInstalled:
             subtitleLabel.stringValue = "未安装"
             alphaValue = 0.42
+        }
+
+        if targetID.isExperimental {
+            if targetID == .oppoConnect {
+                toolTip = "实验性功能：通过 O+互联本机接口发送给当前已连接手机（仅支持单/多文件，暂不支持文件夹）"
+            } else {
+                toolTip = "实验性功能：通过 vivo 办公套件本机接口发送给已连接/可连接手机"
+            }
+        } else {
+            toolTip = nil
         }
 
         if let shortcutNumber, availability == .ready {
@@ -124,12 +195,10 @@ private final class DropTargetCardView: NSView {
 
         titleLabel.font = .systemFont(ofSize: 11.5, weight: .medium)
         titleLabel.textColor = .labelColor
-        titleLabel.alignment = .center
         titleLabel.lineBreakMode = .byTruncatingTail
 
         subtitleLabel.font = .systemFont(ofSize: 9.5, weight: .regular)
         subtitleLabel.textColor = .secondaryLabelColor
-        subtitleLabel.alignment = .center
         subtitleLabel.lineBreakMode = .byTruncatingTail
 
         badgeLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -138,26 +207,71 @@ private final class DropTargetCardView: NSView {
         badgeLabel.alignment = .center
         badgeLabel.isHidden = true
 
-        let stack = NSStackView(views: [iconView, titleLabel, subtitleLabel])
-        stack.orientation = .vertical
-        stack.alignment = .centerX
-        stack.spacing = 3
-        stack.setCustomSpacing(5, after: iconView)
-        stack.translatesAutoresizingMaskIntoConstraints = false
+        switch layoutStyle {
+        case .verticalTile:
+            titleLabel.alignment = .center
+            subtitleLabel.alignment = .center
 
-        addSubview(stack)
-        addSubview(badgeLabel)
+            let stack = NSStackView(views: [iconView, titleLabel, subtitleLabel])
+            stack.orientation = .vertical
+            stack.alignment = .centerX
+            stack.spacing = 3
+            stack.setCustomSpacing(5, after: iconView)
+            stack.translatesAutoresizingMaskIntoConstraints = false
 
-        NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 86),
-            iconView.widthAnchor.constraint(equalToConstant: 32),
-            iconView.heightAnchor.constraint(equalToConstant: 32),
-            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
-            badgeLabel.topAnchor.constraint(equalTo: topAnchor, constant: 5),
-            badgeLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -7),
-        ])
+            addSubview(stack)
+            addSubview(badgeLabel)
+
+            NSLayoutConstraint.activate([
+                heightAnchor.constraint(equalToConstant: 86),
+                iconView.widthAnchor.constraint(equalToConstant: 32),
+                iconView.heightAnchor.constraint(equalToConstant: 32),
+                stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+                stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 5),
+                stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -5),
+                badgeLabel.topAnchor.constraint(equalTo: topAnchor, constant: 5),
+                badgeLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -7),
+            ])
+
+        case .compactHorizontal:
+            titleLabel.alignment = .left
+            subtitleLabel.alignment = .left
+
+            let titleRow = NSStackView(views: [titleLabel, experimentalBadge])
+            titleRow.orientation = .horizontal
+            titleRow.alignment = .centerY
+            titleRow.spacing = 4
+            titleRow.translatesAutoresizingMaskIntoConstraints = false
+            titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            experimentalBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
+            experimentalBadge.setContentHuggingPriority(.required, for: .horizontal)
+
+            let textStack = NSStackView(views: [titleRow, subtitleLabel])
+            textStack.orientation = .vertical
+            textStack.alignment = .leading
+            textStack.spacing = 2
+            textStack.translatesAutoresizingMaskIntoConstraints = false
+
+            let row = NSStackView(views: [iconView, textStack])
+            row.orientation = .horizontal
+            row.alignment = .centerY
+            row.spacing = 8
+            row.translatesAutoresizingMaskIntoConstraints = false
+
+            addSubview(row)
+            addSubview(badgeLabel)
+
+            NSLayoutConstraint.activate([
+                heightAnchor.constraint(equalToConstant: 56),
+                iconView.widthAnchor.constraint(equalToConstant: 28),
+                iconView.heightAnchor.constraint(equalToConstant: 28),
+                row.centerYAnchor.constraint(equalTo: centerYAnchor),
+                row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+                row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
+                badgeLabel.topAnchor.constraint(equalTo: topAnchor, constant: 5),
+                badgeLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -7),
+            ])
+        }
     }
 
     override func updateTrackingAreas() {
@@ -281,6 +395,9 @@ private final class DropTargetCardView: NSView {
 /// Manages the Stats-style frosted-glass Quick Drop panel shared by both menu-bar drag-and-drop
 /// and the Dashboard bottom file picker.
 ///
+/// Groups native macOS Share Extensions (AirDrop, 小米, 鸿蒙, 荣耀) in the primary row, with
+/// experimental local-IPC suites (vivo, OPPO) cleanly separated underneath when installed/enabled.
+///
 /// Memory & zero-copy invariants:
 /// - Reuses a single fixed set of `DropTargetCardView`s across sessions (no per-drag view churn).
 /// - Clears `pendingFileURLs` synchronously on dispatch, cancel, close, and `deinit`.
@@ -299,10 +416,14 @@ public final class DropPanelController {
     private let headerIcon = NSImageView()
     private let headerTitleLabel = NSTextField(labelWithString: "拖放至目标发送")
     private let summaryLabel = NSTextField(labelWithString: "")
-    private let cardsStack = NSStackView()
+    private let nativeCardsStack = NSStackView()
+    private let experimentalSectionHeader = NSStackView()
+    private let experimentalCardsStack = NSStackView()
     private let hintLabel = NSTextField(labelWithString: "")
 
     private var cardsByTarget: [ShareTargetID: DropTargetCardView] = [:]
+    private var visibleNativeTargetIDs: [ShareTargetID] = []
+    private var visibleExperimentalTargetIDs: [ShareTargetID] = []
     private var visibleTargetIDs: [ShareTargetID] = []
     private var pendingFileURLs: [URL] = []
     private var state: QuickDropSessionState = .idle
@@ -327,6 +448,10 @@ public final class DropPanelController {
     internal var stateForTesting: QuickDropSessionState { state }
     internal var pendingFileURLsForTesting: [URL] { pendingFileURLs }
     internal var visibleTargetIDsForTesting: [ShareTargetID] { visibleTargetIDs }
+    internal var visibleNativeTargetIDsForTesting: [ShareTargetID] { visibleNativeTargetIDs }
+    internal var visibleExperimentalTargetIDsForTesting: [ShareTargetID] { visibleExperimentalTargetIDs }
+    internal var isExperimentalSectionVisibleForTesting: Bool { !experimentalCardsStack.isHidden }
+    internal var panelSizeForTesting: NSSize { panel.frame.size }
     internal var vibrancyMaskImageForTesting: NSImage? { vibrancyView.maskImage }
 
     internal func handlePanelDragEnteredForTesting() {
@@ -346,7 +471,7 @@ public final class DropPanelController {
         self.dispatcher = dispatcher
         self.isDragButtonHeld = isDragButtonHeld
 
-        let initialRect = NSRect(x: 0, y: 0, width: 312, height: 156)
+        let initialRect = NSRect(x: 0, y: 0, width: 312, height: 152)
         self.panel = NonActivatingPanel(
             contentRect: initialRect,
             styleMask: [.nonactivatingPanel, .borderless, .fullSizeContentView],
@@ -435,7 +560,7 @@ public final class DropPanelController {
     }
 
     /// Unified waiting-selection session used by BOTH menu-bar drop AND Dashboard file picker.
-    /// Keeps the menu bar in paperplane waiting animation and opens the frosted 3-target drop panel.
+    /// Keeps the menu bar in paperplane waiting animation and opens the frosted drop panel.
     @discardableResult
     public func presentWaitingSession(with urls: [URL], relativeTo button: NSStatusBarButton?) -> Bool {
         guard store.quickDropEnabled else { return false }
@@ -460,7 +585,7 @@ public final class DropPanelController {
         return true
     }
 
-    /// Dispatches currently held `pendingFileURLs` to the selected target (click or shortcut 1/2/3).
+    /// Dispatches currently held `pendingFileURLs` to the selected target (click or shortcut 1–6).
     @discardableResult
     public func selectTarget(_ target: ShareTargetID) -> Bool {
         let urls = pendingFileURLs
@@ -512,6 +637,24 @@ public final class DropPanelController {
             onSessionStateChanged?(.idle, .cancel)
             return false
 
+        case .appNotRunning:
+            dispatcher.openHostApplication(for: target)
+            dispatcher.onUserFeedback?(
+                "已打开 \(target.displayName)",
+                "请等待应用启动并连接手机后重试。"
+            )
+            onSessionStateChanged?(.idle, .cancel)
+            return false
+
+        case .deviceNotConnected:
+            dispatcher.openHostApplication(for: target)
+            dispatcher.onUserFeedback?(
+                "请先连接 \(target.displayName) 设备",
+                "已为您打开应用，连接手机后即可直接拖放发送。"
+            )
+            onSessionStateChanged?(.idle, .cancel)
+            return false
+
         case .notInstalled:
             onSessionStateChanged?(.idle, .cancel)
             return false
@@ -524,7 +667,7 @@ public final class DropPanelController {
         let rootStack = NSStackView()
         rootStack.orientation = .vertical
         rootStack.alignment = .leading
-        rootStack.spacing = 9
+        rootStack.spacing = 8
         rootStack.translatesAutoresizingMaskIntoConstraints = false
         vibrancyView.addSubview(rootStack)
 
@@ -568,16 +711,48 @@ public final class DropPanelController {
         headerRow.addArrangedSubview(spacer)
         headerRow.addArrangedSubview(summaryLabel)
 
-        // Cards Row (3 reusable cards created once)
-        cardsStack.orientation = .horizontal
-        cardsStack.distribution = .fillEqually
-        cardsStack.spacing = 8
-        cardsStack.translatesAutoresizingMaskIntoConstraints = false
+        // Primary Row: Native macOS Share Extensions (AirDrop, 小米, 鸿蒙, 荣耀)
+        nativeCardsStack.orientation = .horizontal
+        nativeCardsStack.distribution = .fillEqually
+        nativeCardsStack.spacing = 7
+        nativeCardsStack.translatesAutoresizingMaskIntoConstraints = false
 
-        for targetID in ShareTargetID.allCases {
-            let card = DropTargetCardView(targetID: targetID)
+        for targetID in ShareTargetID.nativeTargets {
+            let card = DropTargetCardView(targetID: targetID, layoutStyle: .verticalTile)
             cardsByTarget[targetID] = card
-            cardsStack.addArrangedSubview(card)
+            nativeCardsStack.addArrangedSubview(card)
+        }
+
+        // Subtle Divider Header for Experimental Local-IPC Targets
+        experimentalSectionHeader.orientation = .horizontal
+        experimentalSectionHeader.alignment = .centerY
+        experimentalSectionHeader.spacing = 6
+        experimentalSectionHeader.translatesAutoresizingMaskIntoConstraints = false
+
+        let expLabel = NSTextField(labelWithString: "实验性")
+        expLabel.font = .systemFont(ofSize: 9.5, weight: .medium)
+        expLabel.textColor = .tertiaryLabelColor
+        expLabel.setContentHuggingPriority(.required, for: .horizontal)
+        expLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        let line = NSBox()
+        line.boxType = .separator
+        line.translatesAutoresizingMaskIntoConstraints = false
+        line.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        experimentalSectionHeader.addArrangedSubview(expLabel)
+        experimentalSectionHeader.addArrangedSubview(line)
+
+        // Secondary Row: Experimental Desktop Suites (vivo, OPPO)
+        experimentalCardsStack.orientation = .horizontal
+        experimentalCardsStack.distribution = .fillEqually
+        experimentalCardsStack.spacing = 7
+        experimentalCardsStack.translatesAutoresizingMaskIntoConstraints = false
+
+        for targetID in ShareTargetID.experimentalTargets {
+            let card = DropTargetCardView(targetID: targetID, layoutStyle: .compactHorizontal)
+            cardsByTarget[targetID] = card
+            experimentalCardsStack.addArrangedSubview(card)
         }
 
         // Subtle Footer Hint
@@ -587,12 +762,18 @@ public final class DropPanelController {
         hintLabel.translatesAutoresizingMaskIntoConstraints = false
 
         rootStack.addArrangedSubview(headerRow)
-        rootStack.addArrangedSubview(cardsStack)
+        rootStack.addArrangedSubview(nativeCardsStack)
+        rootStack.addArrangedSubview(experimentalSectionHeader)
+        rootStack.addArrangedSubview(experimentalCardsStack)
         rootStack.addArrangedSubview(hintLabel)
+
+        rootStack.setCustomSpacing(6, after: experimentalSectionHeader)
 
         NSLayoutConstraint.activate([
             headerRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
-            cardsStack.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
+            nativeCardsStack.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
+            experimentalSectionHeader.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
+            experimentalCardsStack.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             hintLabel.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
         ])
     }
@@ -630,7 +811,10 @@ public final class DropPanelController {
 
     @discardableResult
     private func refreshVisibleTargets(showShortcutNumbers: Bool) -> Bool {
-        var visible: [ShareTargetID] = []
+        var visibleNative: [ShareTargetID] = []
+        var visibleExperimental: [ShareTargetID] = []
+        var availCache: [ShareTargetID: ShareTargetAvailability] = [:]
+
         for targetID in ShareTargetID.allCases {
             guard store.isShareTargetEnabled(targetID) else {
                 cardsByTarget[targetID]?.isHidden = true
@@ -641,19 +825,32 @@ public final class DropPanelController {
                 cardsByTarget[targetID]?.isHidden = true
                 continue
             }
-            visible.append(targetID)
+            availCache[targetID] = avail
+            if targetID.isExperimental {
+                visibleExperimental.append(targetID)
+            } else {
+                visibleNative.append(targetID)
+            }
         }
 
-        visibleTargetIDs = visible
-        guard !visible.isEmpty else { return false }
+        visibleNativeTargetIDs = visibleNative
+        visibleExperimentalTargetIDs = visibleExperimental
+        visibleTargetIDs = visibleNative + visibleExperimental
+        guard !visibleTargetIDs.isEmpty else { return false }
 
-        for (index, targetID) in visible.enumerated() {
+        nativeCardsStack.isHidden = visibleNative.isEmpty
+        experimentalSectionHeader.isHidden = visibleExperimental.isEmpty
+        experimentalCardsStack.isHidden = visibleExperimental.isEmpty
+
+        for (index, targetID) in visibleTargetIDs.enumerated() {
             guard let card = cardsByTarget[targetID] else { continue }
-            let avail = dispatcher.availability(for: targetID)
+            let avail = availCache[targetID] ?? .notInstalled
             let icon = dispatcher.cachedIcon(for: targetID)
+            let detail = (avail == .ready) ? dispatcher.detailSubtitle(for: targetID) : nil
             card.configure(
                 icon: icon,
                 availability: avail,
+                detailSubtitle: detail,
                 shortcutNumber: showShortcutNumbers ? (index + 1) : nil
             )
             card.resetHighlight()
@@ -677,12 +874,36 @@ public final class DropPanelController {
         }
     }
 
-    private func panelWidth(forTargetCount count: Int) -> CGFloat {
-        switch count {
-        case 1: return 156
-        case 2: return 234
-        default: return 312
+    private func panelSize() -> NSSize {
+        let nativeCount = visibleNativeTargetIDs.count
+        let expCount = visibleExperimentalTargetIDs.count
+
+        let nativeWidth: CGFloat
+        switch nativeCount {
+        case 0: nativeWidth = 0
+        case 1: nativeWidth = 156
+        case 2: nativeWidth = 234
+        case 3: nativeWidth = 312
+        default: nativeWidth = 352
         }
+
+        let expWidth: CGFloat
+        switch expCount {
+        case 0: expWidth = 0
+        case 1: expWidth = 200
+        default: expWidth = 340
+        }
+
+        let width = max(156, max(nativeWidth, expWidth))
+        let height: CGFloat
+        if nativeCount > 0 && expCount > 0 {
+            height = 240
+        } else if expCount > 0 {
+            height = 144
+        } else {
+            height = 152
+        }
+        return NSSize(width: width, height: height)
     }
 
     private func presentPanel(relativeTo button: NSStatusBarButton?, activateForKeys: Bool) {
@@ -697,8 +918,9 @@ public final class DropPanelController {
             }
         }
 
-        let width = panelWidth(forTargetCount: visibleTargetIDs.count)
-        let height: CGFloat = 152
+        let size = panelSize()
+        let width = size.width
+        let height = size.height
         var targetFrame: NSRect?
 
         if let button, let buttonWindow = button.window {
@@ -720,7 +942,7 @@ public final class DropPanelController {
                 panel.setFrame(finalFrame, display: true)
             }
         } else {
-            panel.setContentSize(NSSize(width: width, height: height))
+            panel.setContentSize(size)
         }
 
         panel.contentView?.layoutSubtreeIfNeeded()

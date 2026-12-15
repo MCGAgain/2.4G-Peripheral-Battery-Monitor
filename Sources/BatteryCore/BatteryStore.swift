@@ -69,6 +69,7 @@ public final class BatteryStore {
         static let cachedDevices = "batterymonitor.cachedDevices"
         static let quickDropEnabled = "batterymonitor.quickDropEnabled"
         static let enabledShareTargets = "batterymonitor.enabledShareTargets"
+        static let configuredShareTargets = "batterymonitor.configuredShareTargets"
     }
 
     private let lock = NSLock()
@@ -130,7 +131,28 @@ public final class BatteryStore {
         }
 
         if let rawTargets = defaults.stringArray(forKey: Keys.enabledShareTargets) {
-            self._enabledShareTargets = Set(rawTargets.compactMap(ShareTargetID.init(rawValue:)))
+            var enabled = Set(rawTargets.compactMap(ShareTargetID.init(rawValue:)))
+            let configured: Set<ShareTargetID>
+            if let rawConfigured = defaults.stringArray(forKey: Keys.configuredShareTargets) {
+                configured = Set(rawConfigured.compactMap(ShareTargetID.init(rawValue:)))
+            } else {
+                // Legacy v1.1/v1.2 installs only persisted the original 3 targets; auto-enable
+                // newly introduced targets on upgrade without overriding explicit user toggles.
+                configured = [.airDrop, .xiaomiHyperConnect, .harmonyInterconnect]
+            }
+            let newlyIntroduced = Set(ShareTargetID.allCases).subtracting(configured)
+            if !newlyIntroduced.isEmpty {
+                enabled.formUnion(newlyIntroduced)
+                defaults.set(
+                    ShareTargetID.allCases.filter { enabled.contains($0) }.map(\.rawValue),
+                    forKey: Keys.enabledShareTargets
+                )
+                defaults.set(
+                    ShareTargetID.allCases.map(\.rawValue),
+                    forKey: Keys.configuredShareTargets
+                )
+            }
+            self._enabledShareTargets = enabled
         } else {
             self._enabledShareTargets = Set(ShareTargetID.allCases)
         }
@@ -249,6 +271,7 @@ public final class BatteryStore {
                 .filter { _enabledShareTargets.contains($0) }
                 .map(\.rawValue)
             defaults.set(persisted, forKey: Keys.enabledShareTargets)
+            defaults.set(ShareTargetID.allCases.map(\.rawValue), forKey: Keys.configuredShareTargets)
         }
         lock.unlock()
         if changed {

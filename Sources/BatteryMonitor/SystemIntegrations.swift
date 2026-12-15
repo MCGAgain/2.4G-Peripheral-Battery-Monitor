@@ -89,6 +89,10 @@ final class SystemIntegrations: NSObject, UNUserNotificationCenterDelegate {
         )
     }
 
+    func postQuickDropNotice(title: String, body: String) {
+        notificationCoordinator?.enqueue(title: title, body: body)
+    }
+
     func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification,
