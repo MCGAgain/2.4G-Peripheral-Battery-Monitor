@@ -181,4 +181,23 @@ final class MenuBarRendererTests: XCTestCase {
             XCTAssertGreaterThan(stats.nonZeroPixels, 20)
         }
     }
+
+    func testEmptyDeviceListRendersStaticQuickDropPaperplaneInsteadOfEmptyRing() {
+        let emptyImage = MenuBarRenderer.renderImage(devices: [], layout: .ringWithIconAndPercent)
+        XCTAssertTrue(emptyImage.isTemplate)
+        XCTAssertEqual(emptyImage.size.height, MenuBarRenderer.barHeight, accuracy: 0.1)
+        // Compact static paperplane icon (~24pt), no longer the 38pt empty-ring + "--" placeholder
+        XCTAssertLessThanOrEqual(emptyImage.size.width, 28)
+        XCTAssertGreaterThanOrEqual(emptyImage.size.width, 20)
+
+        let stats = rasterizeAlphaStats(emptyImage)
+        XCTAssertEqual(stats.cornerAlphas, [0, 0, 0, 0])
+        XCTAssertGreaterThan(stats.nonZeroPixels, 40)
+
+        // All layouts share the exact same static paperplane when 0 devices are shown
+        for layout in MenuBarLayout.allCases {
+            let img = MenuBarRenderer.renderImage(devices: [], layout: layout)
+            XCTAssertEqual(img.size, emptyImage.size)
+        }
+    }
 }

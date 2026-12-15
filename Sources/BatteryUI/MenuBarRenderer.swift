@@ -42,6 +42,17 @@ public struct MenuBarRenderKey: Equatable, Sendable {
 public enum MenuBarRenderer {
     public static let barHeight: CGFloat = 22.0
 
+    /// Shared monochrome Quick Drop paperplane template symbol used both when no peripherals
+    /// are displayed in the menu bar (static idle state) and during Quick Drop morphing.
+    public static let quickDropPaperplaneSymbol: NSImage = {
+        let config = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .medium)
+        let image = NSImage(systemSymbolName: "paperplane.fill", accessibilityDescription: "隔空快传")?
+            .withSymbolConfiguration(config)
+            ?? NSImage(size: NSSize(width: 14, height: 14))
+        image.isTemplate = true
+        return image
+    }()
+
     public static func renderKey(devices: [DeviceSnapshot], layout: MenuBarLayout) -> MenuBarRenderKey {
         MenuBarRenderKey(
             items: devices.map { snap in
@@ -77,28 +88,20 @@ public enum MenuBarRenderer {
         }
     }
 
-    // MARK: - Empty placeholder (0 visible devices)
+    // MARK: - Empty placeholder (0 visible devices -> static Quick Drop paperplane)
 
     private static func renderEmptyPlaceholder() -> NSImage {
-        let size = NSSize(width: 38, height: barHeight)
+        let size = NSSize(width: 24, height: barHeight)
+        let symbol = quickDropPaperplaneSymbol
         let image = NSImage(size: size, flipped: false) { _ in
-            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
-            let alpha: CGFloat = 0.45
-            drawRing(
-                in: ctx,
-                center: CGPoint(x: 11, y: barHeight / 2),
-                radius: 6.5,
-                lineWidth: 1.5,
-                level: nil,
-                groupAlpha: alpha
+            let symSize = symbol.size
+            let dest = NSRect(
+                x: round((size.width - symSize.width) / 2.0),
+                y: round((size.height - symSize.height) / 2.0),
+                width: symSize.width,
+                height: symSize.height
             )
-            drawText(
-                "--",
-                font: .monospacedDigitSystemFont(ofSize: 10.5, weight: .medium),
-                alpha: alpha,
-                atLeft: 21,
-                centerY: barHeight / 2
-            )
+            symbol.draw(in: dest, from: .zero, operation: .sourceOver, fraction: 1.0)
             return true
         }
         image.isTemplate = true

@@ -196,13 +196,43 @@ final class QuickDropTests: XCTestCase {
     }
 
     func testStatusItemMorphViewEnforcesMinimumWidthForPaperplaneAndDots() {
-        let narrowView = StatusItemMorphView(frame: NSRect(x: 0, y: 0, width: 38, height: 22))
+        let narrowView = StatusItemMorphView(frame: NSRect(x: 0, y: 0, width: 24, height: 22))
         var lockedWidth: CGFloat = 0
         narrowView.onLockWidth = { lockedWidth = $0 }
 
-        narrowView.enterQuickDropMode(batteryImage: nil)
+        narrowView.enterQuickDropMode(batteryImage: nil, isPlaceholderPaperplane: true)
         XCTAssertGreaterThanOrEqual(lockedWidth, 50, "Narrow slots must reserve enough width for paperplane + 3 floating dots")
         narrowView.forceResetToIdle()
+    }
+
+    func testStatusItemMorphViewTransitionsFromStaticPaperplaneWithoutGhostDoublePlane() {
+        let view = StatusItemMorphView(frame: NSRect(x: 0, y: 0, width: 24, height: 22))
+        let staticPlane = MenuBarRenderer.renderImage(devices: [], layout: .ringWithIconAndPercent)
+
+        // Enter from static paperplane: batterySnapshotView must remain hidden/unanimated (no ghost double plane)
+        view.enterQuickDropMode(batteryImage: staticPlane, isPlaceholderPaperplane: true)
+        XCTAssertEqual(view.modeForTesting, .quickDrop)
+        XCTAssertFalse(view.isBatterySnapshotAnimatingForTesting, "Entering from static paperplane must not crossfade a second ghost paperplane")
+        XCTAssertTrue(view.isWaitingAnimationActiveForTesting)
+        XCTAssertTrue(view.areFloatingDotsAnimatingWithStaggerForTesting)
+
+        // Cancel back to static paperplane: single paperplane glides cleanly back to center (no batterySnapshot ghost)
+        let cancelExp = expectation(description: "cancel from static paperplane completes cleanly")
+        view.onDidFinishRestoreToBattery = { cancelExp.fulfill() }
+        view.exitQuickDropMode(style: .cancel, latestBatteryImage: staticPlane, restoringToPlaceholderPaperplane: true)
+        XCTAssertFalse(view.isBatterySnapshotAnimatingForTesting, "Canceling back to static paperplane must slide the single plane back without ghost fade")
+        wait(for: [cancelExp], timeout: 1.5)
+        XCTAssertEqual(view.modeForTesting, .idle)
+        XCTAssertFalse(view.hasAnyActiveLayerAnimationsForTesting)
+
+        // Takeoff and restore back to static paperplane
+        view.enterQuickDropMode(batteryImage: staticPlane, isPlaceholderPaperplane: true)
+        let takeoffExp = expectation(description: "takeoff and restore to static paperplane completes cleanly")
+        view.onDidFinishRestoreToBattery = { takeoffExp.fulfill() }
+        view.exitQuickDropMode(style: .takeoff, latestBatteryImage: staticPlane, restoringToPlaceholderPaperplane: true)
+        wait(for: [takeoffExp], timeout: 1.5)
+        XCTAssertEqual(view.modeForTesting, .idle)
+        XCTAssertFalse(view.hasAnyActiveLayerAnimationsForTesting)
     }
 
     func testStatusItemMorphViewRapidReentryCancelsStaleExitAndDeallocatesCleanly() {

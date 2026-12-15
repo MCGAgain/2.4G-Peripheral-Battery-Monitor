@@ -33,13 +33,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         dropController.onSessionStateChanged = { [weak self] state, exitStyle in
             guard let self else { return }
+            let isPlaceholder = self.store.menuBarDevices.isEmpty
             switch state {
             case .hoveringDrag, .awaitingSelection:
-                self.statusMorphView?.enterQuickDropMode(batteryImage: self.latestMenuBarImage)
+                self.statusMorphView?.enterQuickDropMode(
+                    batteryImage: self.latestMenuBarImage,
+                    isPlaceholderPaperplane: isPlaceholder
+                )
             case .idle:
                 self.statusMorphView?.exitQuickDropMode(
                     style: exitStyle ?? .cancel,
-                    latestBatteryImage: self.latestMenuBarImage
+                    latestBatteryImage: self.latestMenuBarImage,
+                    restoringToPlaceholderPaperplane: isPlaceholder
                 )
             case .takingOff:
                 break

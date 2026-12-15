@@ -68,14 +68,7 @@ public final class StatusItemMorphView: NSView {
     private static let appleSmooth = CAMediaTimingFunction(controlPoints: 0.25, 0.1, 0.25, 1.0)
     private static let appleTakeoff = CAMediaTimingFunction(controlPoints: 0.42, 0.0, 0.20, 1.0)
 
-    private static let paperplaneTemplateImage: NSImage = {
-        let config = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .medium)
-        let image = NSImage(systemSymbolName: "paperplane.fill", accessibilityDescription: "隔空快传")?
-            .withSymbolConfiguration(config)
-            ?? NSImage(size: NSSize(width: 14, height: 14))
-        image.isTemplate = true
-        return image
-    }()
+    private static let paperplaneTemplateImage: NSImage = MenuBarRenderer.quickDropPaperplaneSymbol
 
     private static let rippleRingTemplateImage: NSImage = {
         let side: CGFloat = 18.0
@@ -175,6 +168,10 @@ public final class StatusItemMorphView: NSView {
 
     internal var rippleImageIsTemplateForTesting: Bool {
         rippleRingView.image?.isTemplate == true
+    }
+
+    internal var isBatterySnapshotAnimatingForTesting: Bool {
+        !(batterySnapshotView.layer?.animationKeys()?.isEmpty ?? true)
     }
 
     // MARK: - Setup & Layout
@@ -305,9 +302,13 @@ public final class StatusItemMorphView: NSView {
 
     // MARK: - Morph Transitions
 
-    /// Smoothly morphs the menu bar slot from the battery icon into a fluid paperplane +
-    /// staggered 3-dot floating waiting wave using Apple spring physics.
-    public func enterQuickDropMode(batteryImage: NSImage?) {
+    /// Smoothly morphs the menu bar slot into a fluid paperplane + staggered 3-dot floating
+    /// waiting wave using Apple spring physics.
+    ///
+    /// When `isPlaceholderPaperplane` is true (no peripherals currently shown in menu bar), the
+    /// single existing paperplane glides smoothly left into the cluster as the 3 dots cascade out,
+    /// completely avoiding double-plane ghosting.
+    public func enterQuickDropMode(batteryImage: NSImage?, isPlaceholderPaperplane: Bool = false) {
         pendingCompletionWorkItem?.cancel()
         pendingCompletionWorkItem = nil
         transitionGeneration &+= 1
@@ -332,11 +333,70 @@ public final class StatusItemMorphView: NSView {
         }
 
         stopAllLayerAnimations()
-        batterySnapshotView.image = batteryImage
 
         let now = CACurrentMediaTime()
-        let batterySize = batterySnapshotView.bounds.size
         let planeSize = paperplaneView.bounds.size
+
+        if isPlaceholderPaperplane {
+            batterySnapshotView.image = nil
+
+            let centerOffsetX = bounds.midX - paperplaneView.frame.midX
+            let planeStart = Self.centeredTransform(scale: 1.0, tx: centerOffsetX, ty: 0, rotationDegrees: 0, size: planeSize)
+
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            batterySnapshotView.layer?.opacity = 0.0
+            batterySnapshotView.layer?.transform = CATransform3DIdentity
+            paperplaneView.layer?.opacity = 1.0
+            paperplaneView.layer?.transform = CATransform3DIdentity
+            rippleRingView.layer?.opacity = 0.0
+            rippleRingView.layer?.transform = CATransform3DIdentity
+            for dot in dotViews {
+                dot.layer?.opacity = 0.42
+                dot.layer?.transform = CATransform3DIdentity
+            }
+            CATransaction.commit()
+
+            // Single paperplane smoothly glides left from exact center into the cluster
+            let planeSlide = Self.makeSpring(
+                keyPath: "transform",
+                from: NSValue(caTransform3D: planeStart),
+                to: NSValue(caTransform3D: CATransform3DIdentity),
+                stiffness: 240,
+                damping: 23
+            )
+            paperplaneView.layer?.add(planeSlide, forKey: AnimationKey.planeEnter)
+
+            // 3 floating dots cascade out gracefully to the right of the plane
+            for (idx, dot) in dotViews.enumerated() {
+                let dotStart = Self.centeredTransform(scale: 0.30, tx: -6.0, ty: -1.5, size: dot.bounds.size)
+                let dotSpring = Self.makeSpring(
+                    keyPath: "transform",
+                    from: NSValue(caTransform3D: dotStart),
+                    to: NSValue(caTransform3D: CATransform3DIdentity),
+                    stiffness: 260,
+                    damping: 20
+                )
+                let dotOpacity = CABasicAnimation(keyPath: "opacity")
+                dotOpacity.fromValue = 0.0
+                dotOpacity.toValue = 0.42
+                dotOpacity.duration = 0.18
+                dotOpacity.timingFunction = Self.appleFluidOut
+
+                let dotGroup = CAAnimationGroup()
+                dotGroup.animations = [dotSpring, dotOpacity]
+                dotGroup.beginTime = now + 0.05 + Double(idx) * 0.045
+                dotGroup.duration = max(0.22, dotSpring.settlingDuration)
+                dotGroup.fillMode = .backwards
+                dot.layer?.add(dotGroup, forKey: AnimationKey.dotEnter)
+            }
+
+            ensureWaitingAnimationsRunning(delay: 0.20)
+            return
+        }
+
+        batterySnapshotView.image = batteryImage
+        let batterySize = batterySnapshotView.bounds.size
         let batteryExitTransform = Self.centeredTransform(scale: 0.85, tx: 0, ty: -3.2, size: batterySize)
         let planeStartTransform = Self.centeredTransform(scale: 0.66, tx: -1.5, ty: -4.2, rotationDegrees: -8, size: planeSize)
 
@@ -422,9 +482,13 @@ public final class StatusItemMorphView: NSView {
         ensureWaitingAnimationsRunning(delay: 0.22)
     }
 
-    /// Transitions smoothly back from the paperplane + dots waiting state to the latest battery
-    /// icon using spring restoration, then tears down all animations (0% idle GPU).
-    public func exitQuickDropMode(style: ExitStyle, latestBatteryImage: NSImage?) {
+    /// Transitions smoothly back from the paperplane + dots waiting state to either the battery
+    /// indicator or the static centered idle paperplane, then tears down all animations (0% idle GPU).
+    public func exitQuickDropMode(
+        style: ExitStyle,
+        latestBatteryImage: NSImage?,
+        restoringToPlaceholderPaperplane: Bool = false
+    ) {
         guard mode == .quickDrop, !isExiting else { return }
 
         pendingCompletionWorkItem?.cancel()
@@ -434,17 +498,86 @@ public final class StatusItemMorphView: NSView {
         isExiting = true
 
         stopWaitingAnimations()
-        batterySnapshotView.image = latestBatteryImage
         layoutSublayersCentered()
 
         let now = CACurrentMediaTime()
+        let planeSize = paperplaneView.bounds.size
+
+        // Cancel back to static idle paperplane: dots tuck away while the SAME single plane
+        // glides smoothly back to exact horizontal center (zero double-plane ghosting).
+        if restoringToPlaceholderPaperplane && style == .cancel {
+            batterySnapshotView.image = nil
+            let centerOffsetX = bounds.midX - paperplaneView.frame.midX
+            let centeredEnd = Self.centeredTransform(scale: 1.0, tx: centerOffsetX, ty: 0, size: planeSize)
+
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            batterySnapshotView.layer?.opacity = 0.0
+            rippleRingView.layer?.opacity = 0.0
+            paperplaneView.layer?.opacity = 1.0
+            paperplaneView.layer?.transform = centeredEnd
+            for dot in dotViews {
+                dot.layer?.opacity = 0.0
+                dot.layer?.transform = Self.centeredTransform(scale: 0.35, tx: -5.0, ty: 0, size: dot.bounds.size)
+            }
+            CATransaction.commit()
+
+            let dotExitDur: CFTimeInterval = 0.15
+            for (idx, dot) in dotViews.enumerated() {
+                let dotEnd = Self.centeredTransform(scale: 0.35, tx: -5.0, ty: 0, size: dot.bounds.size)
+                let op = CABasicAnimation(keyPath: "opacity")
+                op.fromValue = 0.72
+                op.toValue = 0.0
+                op.duration = dotExitDur
+
+                let tr = CABasicAnimation(keyPath: "transform")
+                tr.fromValue = NSValue(caTransform3D: CATransform3DIdentity)
+                tr.toValue = NSValue(caTransform3D: dotEnd)
+                tr.duration = dotExitDur
+
+                let group = CAAnimationGroup()
+                group.animations = [op, tr]
+                group.beginTime = now + Double(dotViews.count - 1 - idx) * 0.02
+                group.duration = dotExitDur
+                group.fillMode = .backwards
+                group.timingFunction = Self.appleFluidOut
+                dot.layer?.add(group, forKey: AnimationKey.dotExit)
+            }
+
+            let glideBack = Self.makeSpring(
+                keyPath: "transform",
+                from: NSValue(caTransform3D: CATransform3DIdentity),
+                to: NSValue(caTransform3D: centeredEnd),
+                stiffness: 245,
+                damping: 24
+            )
+            let slideDur = min(0.28, max(0.22, glideBack.settlingDuration * 0.6))
+            glideBack.duration = slideDur
+            paperplaneView.layer?.add(glideBack, forKey: AnimationKey.planeExit)
+
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, self.transitionGeneration == generation else { return }
+                self.pendingCompletionWorkItem = nil
+                self.mode = .idle
+                self.isExiting = false
+                self.stopAllLayerAnimations()
+                self.morphContainer.isHidden = true
+                self.batterySnapshotView.image = nil
+                self.onDidFinishRestoreToBattery?()
+            }
+            pendingCompletionWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + slideDur + 0.02, execute: work)
+            return
+        }
+
+        batterySnapshotView.image = latestBatteryImage
+
         let planeDuration: CFTimeInterval = (style == .takeoff) ? 0.24 : 0.20
         let batteryDelay: CFTimeInterval = (style == .takeoff) ? 0.09 : 0.05
 
         let batterySize = batterySnapshotView.bounds.size
-        let planeSize = paperplaneView.bounds.size
         let batteryStart = Self.centeredTransform(
-            scale: 0.87,
+            scale: restoringToPlaceholderPaperplane ? 0.80 : 0.87,
             tx: 0,
             ty: (style == .takeoff) ? -2.8 : 2.5,
             size: batterySize
