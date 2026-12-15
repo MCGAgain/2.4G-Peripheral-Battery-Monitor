@@ -66,26 +66,24 @@ public struct BatteryDrainEstimate: Equatable, Sendable {
     }
 }
 
-/// Strictly O(1) time and O(1) space dynamic active-drain estimator (~72 bytes per device).
+/// Strictly O(1) time and O(1) space dynamic active-drain estimator (~64 bytes per device).
 ///
 /// Algorithm highlights:
-/// - **Zero extra polling**: updates piggyback directly on existing `BatteryStore` syncs.
-/// - **Minimal CPU cycles**: intermediate unchanged-level syncs execute 1 subtraction, 1 range
-///   check, 1 addition, and 1 uint8 increment; full estimate refresh runs on real percentage
-///   drops or every `estimateSyncStride` (3) online syncs.
-/// - **Dynamic load adaptation**:
-///   - Uses dual-sensitivity EWMA (`alpha = 0.55` on >= 1.6x or <= 0.6x load shifts such as
-///     toggling keyboard backlight; `alpha = 0.30` in steady state).
-///   - Relaxes overestimated burn rate downward automatically during long drop-free online spans
-///     (e.g., after turning keyboard backlight off).
-/// - **Strict sleep isolation**: `pauseTracking()` clears `lastActiveTimestamp` and freezes
-///   `cachedRemainingSeconds`; gaps > `maxContinuousActiveGap` (15m) are also rejected as
-///   session breaks so Mac sleep never corrupts drain speed.
+/// - **Zero extra polling**: updates piggyback directly on existing battery polls and ONLY
+///   recalculate remaining runtime when the battery percentage actually updates (drops or charges).
+/// - **Minimal CPU cycles**: steady unchanged-level syncs execute 1 subtraction, 1 range check,
+///   and 1 addition — zero divisions, zero allocations, zero UI/UserDefaults writes.
+/// - **Immediate provisional estimate**: produces an initial estimate on the very first valid
+///   drop (`>= 60s`), sharpens rapidly on the first full integer interval (`alpha = 0.70`), and
+///   adapts dynamically to sudden load shifts like keyboard backlight on/off (`alpha = 0.55`).
+/// - **Charge reset (`>= +3%` rise)**: ignores `+1%..+2%` minor voltage bounce; rises `>= +3%`
+///   clear prior drain data to start fresh post-charge calculation.
+/// - **Strict sleep isolation**: `pauseTracking()` stops active timing and freezes the remaining
+///   estimate; inter-poll gaps > 15m are also rejected as session breaks.
 public struct BatteryDrainState: Codable, Equatable, Sendable {
     public static let maxContinuousActiveGap: TimeInterval = 900.0       // 15 min
     public static let minDropIntervalSeconds: TimeInterval = 60.0        // reject <60s glitches
-    public static let minPartialFirstDropSeconds: TimeInterval = 180.0   // reject <3m cold-start boundary crossings
-    public static let minBatchedRefreshInterval: TimeInterval = 300.0    // >=5m between quiet-span refreshes (zero 30s poll churn)
+    public static let chargeResetMinRise: Int = 3                        // >= +3% rise -> charged, reset calculation
     public static let minDrainRatePerHour: Double = 0.02                 // ~208 days max
     public static let maxDrainRatePerHour: Double = 60.0                 // ~1.67 hours min
     public static let steadyAlpha: Double = 0.30
@@ -93,7 +91,6 @@ public struct BatteryDrainState: Codable, Equatable, Sendable {
     public static let exactEdgeCorrectionAlpha: Double = 0.70            // fast lock-on after provisional first drop
     public static let regimeShiftHighRatio: Double = 1.6
     public static let regimeShiftLowRatio: Double = 0.6
-    public static let estimateSyncStride: UInt8 = 3
     public static let defaultStaleTTL: TimeInterval = 7 * 86_400.0       // 7 days
 
     public var anchorLevel: Int?
@@ -104,9 +101,8 @@ public struct BatteryDrainState: Codable, Equatable, Sendable {
     public var cachedRemainingSeconds: Double?
     public var lastEstimateUpdatedAt: Date?
 
-    // Transient runtime-only fields (never persisted across launches so app-closed gaps are excluded).
+    // Transient runtime-only timestamp (never persisted across launches so app-closed gaps are excluded).
     private var lastActiveTimestamp: Date?
-    private var onlineSyncsSinceEstimate: UInt8
 
     private enum CodingKeys: String, CodingKey {
         case anchorLevel
@@ -135,7 +131,6 @@ public struct BatteryDrainState: Codable, Equatable, Sendable {
         self.cachedRemainingSeconds = cachedRemainingSeconds
         self.lastEstimateUpdatedAt = lastEstimateUpdatedAt
         self.lastActiveTimestamp = nil
-        self.onlineSyncsSinceEstimate = 0
     }
 
     public init(from decoder: Decoder) throws {
@@ -148,7 +143,6 @@ public struct BatteryDrainState: Codable, Equatable, Sendable {
         self.cachedRemainingSeconds = try c.decodeIfPresent(Double.self, forKey: .cachedRemainingSeconds)
         self.lastEstimateUpdatedAt = try c.decodeIfPresent(Date.self, forKey: .lastEstimateUpdatedAt)
         self.lastActiveTimestamp = nil
-        self.onlineSyncsSinceEstimate = 0
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -172,7 +166,7 @@ public struct BatteryDrainState: Codable, Equatable, Sendable {
         lhs.lastEstimateUpdatedAt == rhs.lastEstimateUpdatedAt
     }
 
-    /// O(1) online sync update. Returns `true` if the visible estimate changed.
+    /// O(1) online sync update. Returns `true` only when the visible estimate actually changed.
     @discardableResult
     public mutating func recordOnline(
         level: Int,
@@ -192,7 +186,6 @@ public struct BatteryDrainState: Codable, Equatable, Sendable {
             anchorIsExactEdge = false
             accumulatedActiveSeconds = 0
             lastActiveTimestamp = now
-            onlineSyncsSinceEstimate = 0
             if emaDrainRatePerHour != nil {
                 recomputeEstimate(for: level, at: now)
             }
@@ -208,14 +201,9 @@ public struct BatteryDrainState: Codable, Equatable, Sendable {
         lastActiveTimestamp = now
 
         if level < anchor {
-            // Actual percentage drop observed -> O(1) adaptive EWMA update + immediate estimate refresh.
-            // Reject <3m partial intervals right after cold launch (quantization boundary artifact),
-            // then mark the new anchor as an exact integer boundary edge for unbiased future drops.
-            let minRequiredInterval = anchorIsExactEdge
-                ? Self.minDropIntervalSeconds
-                : Self.minPartialFirstDropSeconds
+            // Actual percentage drop -> O(1) adaptive EWMA update + refresh estimate alongside battery update.
             let delta = Double(anchor - level)
-            if accumulatedActiveSeconds >= minRequiredInterval {
+            if accumulatedActiveSeconds >= Self.minDropIntervalSeconds {
                 let dtHours = accumulatedActiveSeconds / 3600.0
                 let rawRate = delta / dtHours
                 let clampedRate = min(Self.maxDrainRatePerHour, max(Self.minDrainRatePerHour, rawRate))
@@ -223,7 +211,7 @@ public struct BatteryDrainState: Codable, Equatable, Sendable {
                     let ratio = clampedRate / prev
                     let alpha: Double
                     if dropCount == 1 && anchorIsExactEdge {
-                        // First full unbiased interval after a provisional partial drop -> lock on fast.
+                        // First full unbiased interval after a provisional first drop -> lock on fast.
                         alpha = Self.exactEdgeCorrectionAlpha
                     } else if ratio >= Self.regimeShiftHighRatio || ratio <= Self.regimeShiftLowRatio {
                         alpha = Self.regimeShiftAlpha
@@ -239,51 +227,38 @@ public struct BatteryDrainState: Codable, Equatable, Sendable {
             anchorLevel = level
             anchorIsExactEdge = true
             accumulatedActiveSeconds = 0
-            onlineSyncsSinceEstimate = 0
             recomputeEstimate(for: level, at: now)
-        } else if level == anchor {
-            // Batched refresh: require BOTH >=3 online syncs AND >=5m since last refresh so 30s
-            // fast dongle polls never churn CPU or UserDefaults writes on steady readings.
-            onlineSyncsSinceEstimate &+= 1
-            let elapsedSinceEstimate = lastEstimateUpdatedAt.map { now.timeIntervalSince($0) } ?? .greatestFiniteMagnitude
-            let shouldRefresh = (onlineSyncsSinceEstimate >= Self.estimateSyncStride && elapsedSinceEstimate >= Self.minBatchedRefreshInterval)
-                || (cachedRemainingSeconds == nil && emaDrainRatePerHour != nil)
-            if shouldRefresh {
-                onlineSyncsSinceEstimate = 0
-                if let ema = emaDrainRatePerHour, accumulatedActiveSeconds > 0 {
-                    let expectedSecondsPerPercent = 3600.0 / ema
-                    if accumulatedActiveSeconds > expectedSecondsPerPercent * 1.5 {
-                        let upperBoundRate = max(Self.minDrainRatePerHour, 3600.0 / accumulatedActiveSeconds)
-                        let relaxed = ema + 0.40 * (upperBoundRate - ema)
-                        emaDrainRatePerHour = max(Self.minDrainRatePerHour, min(ema, relaxed))
-                    }
-                }
-                recomputeEstimate(for: level, at: now)
-            }
-        } else {
-            let rise = level - anchor
-            if rise >= 15 && powerSource == .replaceableBattery {
-                // Fresh replaceable battery installed -> clear previous cell's learned drain model.
-                resetAll(anchorLevel: level, at: now)
-            } else if rise >= 5 {
-                // Recharged (e.g. wired USB charge finished) -> reset discharge anchor, keep warm prior.
-                anchorLevel = level
-                anchorIsExactEdge = false
-                accumulatedActiveSeconds = 0
-                onlineSyncsSinceEstimate = 0
-                recomputeEstimate(for: level, at: now)
-            }
-            // Small +1..4% voltage recovery bounces are ignored so anchor & EWMA stay clean.
+        } else if level >= anchor + Self.chargeResetMinRise {
+            // Significant rise (>= +3%) -> device was charged / battery replaced: clear prior drain model.
+            resetAll(anchorLevel: level, at: now)
         }
+        // Unchanged level (level == anchor) or minor +1..2% voltage bounce: zero extra computation.
 
         return cachedRemainingSeconds != oldRemaining || emaDrainRatePerHour != oldRate
+    }
+
+    /// Cold-start one-shot bootstrap from bounded persisted history (<= 48 points) when a device
+    /// already has local drop records but no learned rate yet.
+    public mutating func bootstrap(
+        from history: [BatterySample],
+        powerSource: PowerSource,
+        staleTTL: TimeInterval = BatteryDrainState.defaultStaleTTL
+    ) {
+        guard emaDrainRatePerHour == nil, history.count >= 2 else { return }
+        var replay = BatteryDrainState()
+        for sample in history {
+            replay.recordOnline(level: sample.level, at: sample.timestamp, powerSource: powerSource, staleTTL: staleTTL)
+        }
+        replay.pauseTracking()
+        if replay.emaDrainRatePerHour != nil {
+            self = replay
+        }
     }
 
     /// Freezes active-time tracking when device sleeps, disconnects, charges, or Mac enters sleep.
     /// Intentionally does NOT alter `cachedRemainingSeconds`.
     public mutating func pauseTracking() {
         lastActiveTimestamp = nil
-        onlineSyncsSinceEstimate = 0
     }
 
     /// Expires stale learned drain state after prolonged inactivity (default 7 days).
@@ -303,7 +278,6 @@ public struct BatteryDrainState: Codable, Equatable, Sendable {
         self.cachedRemainingSeconds = nil
         self.lastEstimateUpdatedAt = now
         self.lastActiveTimestamp = now
-        self.onlineSyncsSinceEstimate = 0
     }
 
     public func currentEstimate(isAsleep: Bool) -> BatteryDrainEstimate? {
@@ -325,9 +299,7 @@ public struct BatteryDrainState: Codable, Equatable, Sendable {
             cachedRemainingSeconds = nil
             return
         }
-        let consumedFraction = min(0.9, (accumulatedActiveSeconds / 3600.0) * rate)
-        let effectiveLevel = max(0.0, Double(level) - consumedFraction)
-        cachedRemainingSeconds = (effectiveLevel / rate) * 3600.0
+        cachedRemainingSeconds = (Double(level) / rate) * 3600.0
         lastEstimateUpdatedAt = now
     }
 }

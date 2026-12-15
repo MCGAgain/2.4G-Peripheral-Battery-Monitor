@@ -680,6 +680,13 @@ public final class BatteryStore {
             pruneStaleHistory(&history, now: now)
             var drainState = item.drainState ?? BatteryDrainState()
             drainState.pruneIfStale(now: now, ttl: drainStateTTL)
+            if drainState.emaDrainRatePerHour == nil && history.count >= 2 {
+                drainState.bootstrap(
+                    from: history,
+                    powerSource: item.descriptor.powerSource,
+                    staleTTL: drainStateTTL
+                )
+            }
             drainState.pauseTracking()
             records[item.descriptor.id] = DeviceRecord(
                 descriptor: item.descriptor,
