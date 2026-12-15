@@ -6,6 +6,8 @@ public final class BatteryStore {
         let lastLevel: Int?
         let lastUpdated: Date?
         let showInMenuBar: Bool
+        let history: [BatterySample]?
+        let drainState: BatteryDrainState?
     }
 
     private struct DeviceRecord {
@@ -17,6 +19,7 @@ public final class BatteryStore {
         var showInMenuBar: Bool
         var wiredReceiverKey: String? = nil
         var wiredLevel: Int? = nil
+        var drainState: BatteryDrainState = BatteryDrainState()
 
         var snapshot: DeviceSnapshot {
             if wiredReceiverKey != nil {
@@ -29,8 +32,18 @@ public final class BatteryStore {
                     showInMenuBar: showInMenuBar,
                     isCharging: true,
                     isWired: true,
-                    lastKnownLevel: wiredLevel ?? level
+                    lastKnownLevel: wiredLevel ?? level,
+                    drainEstimate: nil
                 )
+            }
+            let estimate: BatteryDrainEstimate?
+            switch state {
+            case .online:
+                estimate = drainState.currentEstimate(isAsleep: false)
+            case .asleep:
+                estimate = drainState.currentEstimate(isAsleep: true)
+            case .disconnected:
+                estimate = nil
             }
             return DeviceSnapshot(
                 descriptor: descriptor,
@@ -41,7 +54,8 @@ public final class BatteryStore {
                 showInMenuBar: showInMenuBar,
                 isCharging: false,
                 isWired: false,
-                lastKnownLevel: level
+                lastKnownLevel: level,
+                drainEstimate: estimate
             )
         }
     }
@@ -61,6 +75,8 @@ public final class BatteryStore {
     private let defaults: UserDefaults
     private let historyLimit: Int
     private let sampleMinInterval: TimeInterval
+    private let historyRetentionInterval: TimeInterval
+    private let drainStateTTL: TimeInterval
     private let alertEvaluator = LowBatteryEvaluator()
 
     private var records: [String: DeviceRecord] = [:]
@@ -77,11 +93,16 @@ public final class BatteryStore {
     public init(
         defaults: UserDefaults = .standard,
         historyLimit: Int = 48,
-        sampleMinInterval: TimeInterval = 300
+        sampleMinInterval: TimeInterval = 300,
+        historyRetentionInterval: TimeInterval = 24 * 3600,
+        drainStateTTL: TimeInterval = BatteryDrainState.defaultStaleTTL,
+        now: Date = Date()
     ) {
         self.defaults = defaults
         self.historyLimit = max(1, historyLimit)
         self.sampleMinInterval = sampleMinInterval
+        self.historyRetentionInterval = max(60, historyRetentionInterval)
+        self.drainStateTTL = max(60, drainStateTTL)
 
         if let rawLayout = defaults.string(forKey: Keys.layout),
            let parsedLayout = MenuBarLayout(rawValue: rawLayout) {
@@ -114,7 +135,7 @@ public final class BatteryStore {
             self._enabledShareTargets = Set(ShareTargetID.allCases)
         }
 
-        loadCachedDevices()
+        loadCachedDevices(now: now)
     }
 
     public var layout: MenuBarLayout {
@@ -347,10 +368,12 @@ public final class BatteryStore {
                     if record.state != .asleep {
                         record.state = .asleep
                     }
+                    record.drainState.pauseTracking()
                 } else {
                     // Receiver physically unplugged -> disconnected with no live reading.
                     record.state = .disconnected
                     record.level = nil
+                    record.drainState.pauseTracking()
                 }
             }
             if let wiredKey = record.wiredReceiverKey,
@@ -358,10 +381,10 @@ public final class BatteryStore {
                 record.wiredReceiverKey = nil
                 record.wiredLevel = nil
             }
-            if record.snapshot != before {
+            if hasMeaningfulSnapshotChange(from: before, to: record.snapshot) {
                 didChange = true
-                records[id] = record
             }
+            records[id] = record
         }
 
         if didChange {
@@ -408,8 +431,9 @@ public final class BatteryStore {
 
             if desc.powerSource == .replaceableBattery {
                 if let prev = previousLevel, level - prev >= Self.batterySwapMinJump {
-                    // Fresh dry-cell battery detected: reset history and alert state cleanly.
+                    // Fresh dry-cell battery detected: reset history, drain state, and alert state cleanly.
                     record.history = [BatterySample(timestamp: date, level: level)]
+                    record.drainState.resetAll(anchorLevel: level, at: date)
                     alertEvaluator.reset(deviceID: desc.id)
                     emittedSwap = BatteryReplacedEvent(
                         deviceID: desc.id,
@@ -419,9 +443,29 @@ public final class BatteryStore {
                     )
                 } else {
                     appendHistoryIfNeeded(&record.history, level: level, at: date)
+                    if record.wiredReceiverKey != nil {
+                        record.drainState.pauseTracking()
+                    } else {
+                        record.drainState.recordOnline(
+                            level: level,
+                            at: date,
+                            powerSource: desc.powerSource,
+                            staleTTL: drainStateTTL
+                        )
+                    }
                 }
             } else {
                 appendHistoryIfNeeded(&record.history, level: level, at: date)
+                if record.wiredReceiverKey != nil {
+                    record.drainState.pauseTracking()
+                } else {
+                    record.drainState.recordOnline(
+                        level: level,
+                        at: date,
+                        powerSource: desc.powerSource,
+                        staleTTL: drainStateTTL
+                    )
+                }
             }
 
             emittedAlert = alertEvaluator.evaluate(
@@ -434,18 +478,34 @@ public final class BatteryStore {
             record.state = .online
 
         case .wiredCharging:
-            break
+            record.drainState.pauseTracking()
 
         case .asleep:
             record.state = .asleep
+            record.drainState.pauseTracking()
 
         case .notReady, .ignored:
             break
         }
 
-        let changed = isNew || (record.snapshot != before)
+        let changed = isNew || hasMeaningfulSnapshotChange(from: before, to: record.snapshot)
         records[desc.id] = record
         return (changed, emittedAlert, emittedSwap)
+    }
+
+    /// Compares all semantically visible fields in O(1) (ignoring timestamp-only ticks on steady
+    /// 30s dongle polls) so steady unchanged polls incur zero JSON/UserDefaults/main-thread churn.
+    private func hasMeaningfulSnapshotChange(from before: DeviceSnapshot, to after: DeviceSnapshot) -> Bool {
+        before.descriptor != after.descriptor ||
+        before.state != after.state ||
+        before.level != after.level ||
+        before.showInMenuBar != after.showInMenuBar ||
+        before.isCharging != after.isCharging ||
+        before.isWired != after.isWired ||
+        before.lastKnownLevel != after.lastKnownLevel ||
+        before.drainEstimate != after.drainEstimate ||
+        before.history.count != after.history.count ||
+        before.history.last != after.history.last
     }
 
     /// Correlates a wired USB charging keyboard/mouse into its existing paired 2.4G wireless record
@@ -471,12 +531,24 @@ public final class BatteryStore {
         record.wiredReceiverKey = desc.receiverKey
         record.wiredLevel = wiredLevel
         record.lastUpdated = date
+        record.drainState.pauseTracking()
         if let wiredLevel {
             record.level = wiredLevel
             appendHistoryIfNeeded(&record.history, level: wiredLevel, at: date)
         }
         records[record.descriptor.id] = record
-        return record.snapshot != before
+        return hasMeaningfulSnapshotChange(from: before, to: record.snapshot)
+    }
+
+    /// Pauses active drain tracking across all devices (e.g. when macOS enters sleep or screen lock)
+    /// so system-idle spans never inflate active discharge intervals.
+    public func pauseActiveTracking() {
+        lock.lock()
+        for (id, var record) in records {
+            record.drainState.pauseTracking()
+            records[id] = record
+        }
+        lock.unlock()
     }
 
     @discardableResult
@@ -491,6 +563,7 @@ public final class BatteryStore {
             if record.descriptor.receiverKey == key {
                 record.state = .disconnected
                 record.level = nil
+                record.drainState.pauseTracking()
             }
             if record.wiredReceiverKey == key {
                 record.wiredReceiverKey = nil
@@ -545,6 +618,7 @@ public final class BatteryStore {
     }
 
     private func appendHistoryIfNeeded(_ history: inout [BatterySample], level: Int, at date: Date) {
+        pruneStaleHistory(&history, now: date)
         if let last = history.last {
             let elapsed = date.timeIntervalSince(last.timestamp)
             if last.level == level && elapsed < sampleMinInterval {
@@ -552,6 +626,21 @@ public final class BatteryStore {
             }
         }
         history.append(BatterySample(timestamp: date, level: level))
+        if history.count > historyLimit {
+            history.removeFirst(history.count - historyLimit)
+        }
+    }
+
+    private func pruneStaleHistory(_ history: inout [BatterySample], now: Date) {
+        guard !history.isEmpty else { return }
+        let cutoff = now.addingTimeInterval(-historyRetentionInterval)
+        var firstValidIndex = 0
+        while firstValidIndex < history.count && history[firstValidIndex].timestamp < cutoff {
+            firstValidIndex += 1
+        }
+        if firstValidIndex > 0 {
+            history.removeFirst(firstValidIndex)
+        }
         if history.count > historyLimit {
             history.removeFirst(history.count - historyLimit)
         }
@@ -580,22 +669,28 @@ public final class BatteryStore {
         }
     }
 
-    private func loadCachedDevices() {
+    private func loadCachedDevices(now: Date) {
         guard let data = defaults.data(forKey: Keys.cachedDevices),
               let persisted = try? JSONDecoder().decode([PersistedDevice].self, from: data) else {
             return
         }
         for item in persisted {
             let initialState: ConnectionState = (item.lastLevel != nil) ? .asleep : .disconnected
+            var history = item.history ?? []
+            pruneStaleHistory(&history, now: now)
+            var drainState = item.drainState ?? BatteryDrainState()
+            drainState.pruneIfStale(now: now, ttl: drainStateTTL)
+            drainState.pauseTracking()
             records[item.descriptor.id] = DeviceRecord(
                 descriptor: item.descriptor,
                 state: initialState,
                 level: item.lastLevel,
                 lastUpdated: item.lastUpdated,
-                history: [],
+                history: history,
                 showInMenuBar: item.showInMenuBar,
                 wiredReceiverKey: nil,
-                wiredLevel: nil
+                wiredLevel: nil,
+                drainState: drainState
             )
         }
     }
@@ -606,7 +701,9 @@ public final class BatteryStore {
                 descriptor: record.descriptor,
                 lastLevel: record.level,
                 lastUpdated: record.lastUpdated,
-                showInMenuBar: record.showInMenuBar
+                showInMenuBar: record.showInMenuBar,
+                history: record.history,
+                drainState: record.drainState
             )
         }
         if let data = try? JSONEncoder().encode(payload) {

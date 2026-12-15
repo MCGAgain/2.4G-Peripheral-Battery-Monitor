@@ -304,7 +304,10 @@ final class PollerTests: XCTestCase {
             enableHotPlugWatcher: false
         )
         poller.start()
-        Thread.sleep(forTimeInterval: 0.18)
+        let deadline = Date().addingTimeInterval(1.5)
+        while scanner.getFastOnlyScanCount() < 1 && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.02)
+        }
         poller.stop()
 
         XCTAssertGreaterThanOrEqual(scanner.getFastOnlyScanCount(), 1)

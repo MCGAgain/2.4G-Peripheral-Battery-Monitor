@@ -746,12 +746,29 @@ public final class PopoverContentViewController: NSViewController {
         stack.addArrangedSubview(nameLabel)
         stack.addArrangedSubview(statusLabel)
 
+        if let estimate = snapshot.drainEstimate {
+            let runtimeLabel = NSTextField(labelWithString: estimate.compactCardLabel)
+            runtimeLabel.font = .monospacedDigitSystemFont(ofSize: 9.5, weight: .regular)
+            runtimeLabel.textColor = .tertiaryLabelColor
+            runtimeLabel.lineBreakMode = .byTruncatingTail
+            runtimeLabel.alignment = .center
+            stack.addArrangedSubview(runtimeLabel)
+            card.toolTip = estimate.tooltipText
+        } else if snapshot.state == .online && !snapshot.isCharging {
+            let learningLabel = NSTextField(labelWithString: "统计耗电中")
+            learningLabel.font = .systemFont(ofSize: 9.5, weight: .regular)
+            learningLabel.textColor = .tertiaryLabelColor
+            learningLabel.alignment = .center
+            stack.addArrangedSubview(learningLabel)
+            card.toolTip = "收集到首次电量下降后将自动估算剩余续航（仅统计活跃时段）"
+        }
+
         card.addSubview(stack)
         NSLayoutConstraint.activate([
             gauge.widthAnchor.constraint(equalToConstant: 64),
             gauge.heightAnchor.constraint(equalToConstant: 64),
             stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 10),
-            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -10),
+            stack.bottomAnchor.constraint(lessThanOrEqualTo: card.bottomAnchor, constant: -10),
             stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 8),
             stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -8),
         ])

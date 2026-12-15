@@ -124,6 +124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         integrations.observePowerEvents(
             onSleep: { [weak self] in
+                self?.store.pauseActiveTracking()
                 self?.poller.pause()
             },
             onWake: { [weak self] in
@@ -137,6 +138,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         swapAnimationTimer?.invalidate()
         swapAnimationTimer = nil
+        store.pauseActiveTracking()
         poller.stop()
         powerSourceBridge.unpublishAll()
         dropPanelController?.close()
