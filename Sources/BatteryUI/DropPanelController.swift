@@ -1,0 +1,898 @@
+import AppKit
+import BatteryCore
+import QuartzCore
+
+// MARK: - Panel Drag Envelope View
+
+private final class DropPanelContainerView: NSView {
+    var onDragEntered: (() -> Void)?
+    var onDragExited: (() -> Void)?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        registerForDraggedTypes([.fileURL])
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        unregisterDraggedTypes()
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        onDragEntered?()
+        return sender.draggingSourceOperationMask.contains(.generic) ? .generic : .copy
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        sender.draggingSourceOperationMask.contains(.generic) ? .generic : .copy
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        onDragExited?()
+    }
+}
+
+// MARK: - Reusable Target Drop Card
+
+private final class DropTargetCardView: NSView {
+    let targetID: ShareTargetID
+
+    var onDragEntered: ((ShareTargetID) -> Void)?
+    var onDragExited: ((ShareTargetID) -> Void)?
+    var onDropFiles: ((ShareTargetID, [URL]) -> Bool)?
+    var onClick: ((ShareTargetID) -> Void)?
+
+    private let iconView = NSImageView()
+    private let titleLabel = NSTextField(labelWithString: "")
+    private let subtitleLabel = NSTextField(labelWithString: "")
+    private let badgeLabel = NSTextField(labelWithString: "")
+
+    private var availability: ShareTargetAvailability = .ready
+    private var isDragHighlighted: Bool = false
+    private var isPointerHovered: Bool = false
+    private var trackingArea: NSTrackingArea?
+
+    init(targetID: ShareTargetID) {
+        self.targetID = targetID
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        layer?.cornerRadius = 10
+        layer?.masksToBounds = true
+        layer?.borderWidth = 1.0
+
+        setupContent()
+        registerForDraggedTypes([.fileURL])
+        updateVisualStyle(animated: false)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        if let trackingArea {
+            removeTrackingArea(trackingArea)
+        }
+        unregisterDraggedTypes()
+    }
+
+    func configure(
+        icon: NSImage,
+        availability: ShareTargetAvailability,
+        shortcutNumber: Int?
+    ) {
+        self.availability = availability
+        iconView.image = icon
+        titleLabel.stringValue = targetID.displayName
+
+        switch availability {
+        case .ready:
+            subtitleLabel.stringValue = targetID.subtitle
+            alphaValue = 1.0
+        case .extensionDisabled:
+            subtitleLabel.stringValue = "未启用 · 点击开启"
+            alphaValue = 0.58
+        case .notInstalled:
+            subtitleLabel.stringValue = "未安装"
+            alphaValue = 0.42
+        }
+
+        if let shortcutNumber, availability == .ready {
+            badgeLabel.stringValue = "\(shortcutNumber)"
+            badgeLabel.isHidden = false
+        } else {
+            badgeLabel.isHidden = true
+        }
+
+        updateVisualStyle(animated: false)
+    }
+
+    func resetHighlight() {
+        isDragHighlighted = false
+        isPointerHovered = false
+        updateVisualStyle(animated: false)
+    }
+
+    private func setupContent() {
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconView.imageScaling = .scaleProportionallyUpOrDown
+        iconView.wantsLayer = true
+
+        titleLabel.font = .systemFont(ofSize: 11.5, weight: .medium)
+        titleLabel.textColor = .labelColor
+        titleLabel.alignment = .center
+        titleLabel.lineBreakMode = .byTruncatingTail
+
+        subtitleLabel.font = .systemFont(ofSize: 9.5, weight: .regular)
+        subtitleLabel.textColor = .secondaryLabelColor
+        subtitleLabel.alignment = .center
+        subtitleLabel.lineBreakMode = .byTruncatingTail
+
+        badgeLabel.translatesAutoresizingMaskIntoConstraints = false
+        badgeLabel.font = .monospacedDigitSystemFont(ofSize: 9.0, weight: .medium)
+        badgeLabel.textColor = .tertiaryLabelColor
+        badgeLabel.alignment = .center
+        badgeLabel.isHidden = true
+
+        let stack = NSStackView(views: [iconView, titleLabel, subtitleLabel])
+        stack.orientation = .vertical
+        stack.alignment = .centerX
+        stack.spacing = 3
+        stack.setCustomSpacing(5, after: iconView)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        addSubview(stack)
+        addSubview(badgeLabel)
+
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 86),
+            iconView.widthAnchor.constraint(equalToConstant: 32),
+            iconView.heightAnchor.constraint(equalToConstant: 32),
+            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            badgeLabel.topAnchor.constraint(equalTo: topAnchor, constant: 5),
+            badgeLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -7),
+        ])
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = trackingArea {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateVisualStyle(animated: false)
+    }
+
+    private func updateVisualStyle(animated: Bool) {
+        let active = isDragHighlighted || (isPointerHovered && availability != .notInstalled)
+        let emphasized = isDragHighlighted && availability == .ready
+
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            if emphasized {
+                layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.16).cgColor
+                layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.78).cgColor
+                layer?.borderWidth = 1.5
+            } else if active {
+                layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.095).cgColor
+                layer?.borderColor = NSColor.separatorColor.cgColor
+                layer?.borderWidth = 0.75
+            } else {
+                layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.055).cgColor
+                layer?.borderColor = NSColor.clear.cgColor
+                layer?.borderWidth = 1.0
+            }
+        }
+
+        let targetScale: CGFloat = emphasized ? 1.08 : (active ? 1.03 : 1.0)
+        if let iconLayer = iconView.layer {
+            let size = iconView.bounds.size
+            let transform: CATransform3D
+            if size.width > 0 && size.height > 0 && targetScale != 1.0 {
+                let cx = size.width / 2.0
+                let cy = size.height / 2.0
+                var t = CATransform3DIdentity
+                t = CATransform3DTranslate(t, cx, cy, 0)
+                t = CATransform3DScale(t, targetScale, targetScale, 1.0)
+                t = CATransform3DTranslate(t, -cx, -cy, 0)
+                transform = t
+            } else {
+                transform = CATransform3DIdentity
+            }
+            CATransaction.begin()
+            CATransaction.setDisableActions(!animated)
+            CATransaction.setAnimationDuration(0.14)
+            iconLayer.transform = transform
+            CATransaction.commit()
+        }
+    }
+
+    // MARK: - Pointer & Click Interaction
+
+    override func mouseEntered(with event: NSEvent) {
+        isPointerHovered = true
+        updateVisualStyle(animated: true)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isPointerHovered = false
+        updateVisualStyle(animated: true)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        guard bounds.contains(pt) else { return }
+        onClick?(targetID)
+    }
+
+    // MARK: - Drag Destination
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        isDragHighlighted = true
+        updateVisualStyle(animated: true)
+        if availability == .ready {
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+        }
+        onDragEntered?(targetID)
+        return sender.draggingSourceOperationMask.contains(.generic) ? .generic : .copy
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        sender.draggingSourceOperationMask.contains(.generic) ? .generic : .copy
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        isDragHighlighted = false
+        updateVisualStyle(animated: true)
+        onDragExited?(targetID)
+    }
+
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        !StatusItemMorphView.extractFileURLs(from: sender.draggingPasteboard).isEmpty
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        isDragHighlighted = false
+        updateVisualStyle(animated: false)
+        let urls = StatusItemMorphView.extractFileURLs(from: sender.draggingPasteboard)
+        guard !urls.isEmpty else { return false }
+        return onDropFiles?(targetID, urls) ?? false
+    }
+}
+
+// MARK: - Unified Drop Panel Controller
+
+/// Manages the Stats-style frosted-glass Quick Drop panel shared by both menu-bar drag-and-drop
+/// and the Dashboard bottom file picker.
+///
+/// Memory & zero-copy invariants:
+/// - Reuses a single fixed set of `DropTargetCardView`s across sessions (no per-drag view churn).
+/// - Clears `pendingFileURLs` synchronously on dispatch, cancel, close, and `deinit`.
+/// - Global/local event monitors, leave-grace `DispatchWorkItem`, and hover-drag watchdog timer
+///   exist strictly while a session is active and tear down unconditionally on close and `deinit`.
+public final class DropPanelController {
+    private let store: BatteryStore
+    private let dispatcher: ShareServiceDispatching
+
+    public var onWillOpen: (() -> Void)?
+    public var onSessionStateChanged: ((QuickDropSessionState, StatusItemMorphView.ExitStyle?) -> Void)?
+
+    private let panel: NonActivatingPanel
+    private let vibrancyView: BorderedVibrancyView
+    private let containerView: DropPanelContainerView
+    private let headerIcon = NSImageView()
+    private let headerTitleLabel = NSTextField(labelWithString: "拖放至目标发送")
+    private let summaryLabel = NSTextField(labelWithString: "")
+    private let cardsStack = NSStackView()
+    private let hintLabel = NSTextField(labelWithString: "")
+
+    private var cardsByTarget: [ShareTargetID: DropTargetCardView] = [:]
+    private var visibleTargetIDs: [ShareTargetID] = []
+    private var pendingFileURLs: [URL] = []
+    private var state: QuickDropSessionState = .idle
+
+    private weak var anchorButton: NSStatusBarButton?
+    private var previousFrontmostApp: NSRunningApplication?
+    private var isDraggingInsidePanel: Bool = false
+
+    private var graceDismissWorkItem: DispatchWorkItem?
+    private var hoverWatchdogTimer: Timer?
+    private var globalClickMonitor: Any?
+    private var localKeyMonitor: Any?
+
+    private let isDragButtonHeld: () -> Bool
+
+    public var isShown: Bool {
+        panel.isVisible
+    }
+
+    // MARK: - Testing Hooks
+
+    internal var stateForTesting: QuickDropSessionState { state }
+    internal var pendingFileURLsForTesting: [URL] { pendingFileURLs }
+    internal var visibleTargetIDsForTesting: [ShareTargetID] { visibleTargetIDs }
+    internal var vibrancyMaskImageForTesting: NSImage? { vibrancyView.maskImage }
+
+    internal func handlePanelDragEnteredForTesting() {
+        handlePanelDragEntered()
+    }
+
+    internal func handleShortcutKeyForTesting(_ char: String) -> Bool {
+        handleShortcutCharacter(char)
+    }
+
+    public init(
+        store: BatteryStore,
+        dispatcher: ShareServiceDispatching = SystemFileShareDispatcher(),
+        isDragButtonHeld: @escaping () -> Bool = { NSEvent.pressedMouseButtons != 0 }
+    ) {
+        self.store = store
+        self.dispatcher = dispatcher
+        self.isDragButtonHeld = isDragButtonHeld
+
+        let initialRect = NSRect(x: 0, y: 0, width: 312, height: 156)
+        self.panel = NonActivatingPanel(
+            contentRect: initialRect,
+            styleMask: [.nonactivatingPanel, .borderless, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.level = .statusBar
+        panel.isReleasedWhenClosed = false
+        panel.hidesOnDeactivate = false
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+
+        let rootContainer = DropPanelContainerView(frame: initialRect)
+        rootContainer.wantsLayer = true
+        rootContainer.layer?.backgroundColor = NSColor.clear.cgColor
+        rootContainer.autoresizingMask = [.width, .height]
+        self.containerView = rootContainer
+
+        let vibrancy = BorderedVibrancyView(frame: initialRect)
+        vibrancy.autoresizingMask = [.width, .height]
+        self.vibrancyView = vibrancy
+        rootContainer.addSubview(vibrancy)
+
+        panel.contentView = rootContainer
+
+        buildUI()
+        wireCallbacks()
+    }
+
+    deinit {
+        teardownActiveResources()
+        pendingFileURLs.removeAll()
+        panel.onCancel = nil
+        containerView.onDragEntered = nil
+        containerView.onDragExited = nil
+        for card in cardsByTarget.values {
+            card.onDragEntered = nil
+            card.onDragExited = nil
+            card.onDropFiles = nil
+            card.onClick = nil
+        }
+    }
+
+    // MARK: - Public Unified Session API
+
+    /// Begins a live hover-drag session when files are dragged over the menu bar item.
+    @discardableResult
+    public func beginHoverDrag(urls: [URL], relativeTo button: NSStatusBarButton?) -> Bool {
+        guard store.quickDropEnabled else { return false }
+        let valid = QuickDropFileValidator.sanitizeFileURLs(urls)
+        guard !valid.isEmpty else { return false }
+
+        cancelGraceDismiss()
+        pendingFileURLs = valid
+        anchorButton = button
+
+        guard refreshVisibleTargets(showShortcutNumbers: false) else {
+            pendingFileURLs.removeAll()
+            return false
+        }
+
+        state = .hoveringDrag
+        updateHeaderAndHint(for: valid, mode: .hoveringDrag)
+        presentPanel(relativeTo: button, activateForKeys: false)
+        onSessionStateChanged?(.hoveringDrag, nil)
+
+        // Arm drag-abort watchdog ONLY if a mouse button is physically held during real drags
+        // (guarantees panel closes if the user drags away to the desktop and releases outside).
+        if isDragButtonHeld() {
+            startHoverWatchdog()
+        }
+        return true
+    }
+
+    public func handleStatusItemDragExited() {
+        guard state == .hoveringDrag else { return }
+        scheduleGraceDismiss()
+    }
+
+    /// Invoked when the user releases dragged files directly on the menu bar icon itself.
+    @discardableResult
+    public func handleStatusItemDrop(urls: [URL], relativeTo button: NSStatusBarButton?) -> Bool {
+        presentWaitingSession(with: urls, relativeTo: button)
+    }
+
+    /// Unified waiting-selection session used by BOTH menu-bar drop AND Dashboard file picker.
+    /// Keeps the menu bar in paperplane waiting animation and opens the frosted 3-target drop panel.
+    @discardableResult
+    public func presentWaitingSession(with urls: [URL], relativeTo button: NSStatusBarButton?) -> Bool {
+        guard store.quickDropEnabled else { return false }
+        let valid = QuickDropFileValidator.sanitizeFileURLs(urls)
+        guard !valid.isEmpty else { return false }
+
+        cancelGraceDismiss()
+        stopHoverWatchdog()
+        isDraggingInsidePanel = false
+        pendingFileURLs = valid
+        anchorButton = button
+
+        guard refreshVisibleTargets(showShortcutNumbers: true) else {
+            pendingFileURLs.removeAll()
+            return false
+        }
+
+        state = .awaitingSelection
+        updateHeaderAndHint(for: valid, mode: .awaitingSelection)
+        presentPanel(relativeTo: button, activateForKeys: true)
+        onSessionStateChanged?(.awaitingSelection, nil)
+        return true
+    }
+
+    /// Dispatches currently held `pendingFileURLs` to the selected target (click or shortcut 1/2/3).
+    @discardableResult
+    public func selectTarget(_ target: ShareTargetID) -> Bool {
+        let urls = pendingFileURLs
+        return dispatch(target: target, urls: urls)
+    }
+
+    /// Dispatches files dropped directly onto a specific target card (single-gesture fast path).
+    @discardableResult
+    public func handleCardDrop(target: ShareTargetID, urls: [URL]) -> Bool {
+        let valid = QuickDropFileValidator.sanitizeFileURLs(urls)
+        let effectiveURLs = valid.isEmpty ? pendingFileURLs : valid
+        return dispatch(target: target, urls: effectiveURLs)
+    }
+
+    public func cancelSession() {
+        let wasActive = (state != .idle || isShown)
+        closeInternal(restoreFocus: state == .awaitingSelection)
+        if wasActive {
+            onSessionStateChanged?(.idle, .cancel)
+        }
+    }
+
+    public func close() {
+        closeInternal(restoreFocus: false)
+    }
+
+    // MARK: - Dispatch Core (Zero-Copy)
+
+    private func dispatch(target: ShareTargetID, urls: [URL]) -> Bool {
+        let valid = QuickDropFileValidator.sanitizeFileURLs(urls)
+        let availability = dispatcher.availability(for: target)
+
+        // Synchronously clear all held URLs & tear down panel/monitors before handing off to OS.
+        let anchorWindow = anchorButton?.window
+        closeInternal(restoreFocus: false)
+
+        switch availability {
+        case .ready:
+            guard !valid.isEmpty else {
+                onSessionStateChanged?(.idle, .cancel)
+                return false
+            }
+            let launched = dispatcher.perform(target: target, with: valid, sourceWindow: anchorWindow)
+            onSessionStateChanged?(.idle, launched ? .takeoff : .cancel)
+            return launched
+
+        case .extensionDisabled:
+            dispatcher.openSharingExtensionSettings()
+            onSessionStateChanged?(.idle, .cancel)
+            return false
+
+        case .notInstalled:
+            onSessionStateChanged?(.idle, .cancel)
+            return false
+        }
+    }
+
+    // MARK: - UI Construction (Static, Reusable Views)
+
+    private func buildUI() {
+        let rootStack = NSStackView()
+        rootStack.orientation = .vertical
+        rootStack.alignment = .leading
+        rootStack.spacing = 9
+        rootStack.translatesAutoresizingMaskIntoConstraints = false
+        vibrancyView.addSubview(rootStack)
+
+        NSLayoutConstraint.activate([
+            rootStack.topAnchor.constraint(equalTo: vibrancyView.topAnchor, constant: 11),
+            rootStack.bottomAnchor.constraint(equalTo: vibrancyView.bottomAnchor, constant: -10),
+            rootStack.leadingAnchor.constraint(equalTo: vibrancyView.leadingAnchor, constant: 12),
+            rootStack.trailingAnchor.constraint(equalTo: vibrancyView.trailingAnchor, constant: -12),
+        ])
+
+        // Header Row
+        let headerRow = NSStackView()
+        headerRow.orientation = .horizontal
+        headerRow.alignment = .centerY
+        headerRow.spacing = 6
+        headerRow.translatesAutoresizingMaskIntoConstraints = false
+
+        let planeConfig = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
+        let planeImg = NSImage(systemSymbolName: "paperplane.fill", accessibilityDescription: nil)?
+            .withSymbolConfiguration(planeConfig)
+        planeImg?.isTemplate = true
+        headerIcon.image = planeImg
+        headerIcon.contentTintColor = .secondaryLabelColor
+        headerIcon.translatesAutoresizingMaskIntoConstraints = false
+
+        headerTitleLabel.font = .systemFont(ofSize: 11.5, weight: .semibold)
+        headerTitleLabel.textColor = .labelColor
+        headerTitleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        summaryLabel.font = .systemFont(ofSize: 10.5, weight: .regular)
+        summaryLabel.textColor = .secondaryLabelColor
+        summaryLabel.lineBreakMode = .byTruncatingMiddle
+        summaryLabel.alignment = .right
+        summaryLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        headerRow.addArrangedSubview(headerIcon)
+        headerRow.addArrangedSubview(headerTitleLabel)
+        headerRow.addArrangedSubview(spacer)
+        headerRow.addArrangedSubview(summaryLabel)
+
+        // Cards Row (3 reusable cards created once)
+        cardsStack.orientation = .horizontal
+        cardsStack.distribution = .fillEqually
+        cardsStack.spacing = 8
+        cardsStack.translatesAutoresizingMaskIntoConstraints = false
+
+        for targetID in ShareTargetID.allCases {
+            let card = DropTargetCardView(targetID: targetID)
+            cardsByTarget[targetID] = card
+            cardsStack.addArrangedSubview(card)
+        }
+
+        // Subtle Footer Hint
+        hintLabel.font = .systemFont(ofSize: 10, weight: .regular)
+        hintLabel.textColor = .tertiaryLabelColor
+        hintLabel.alignment = .center
+        hintLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        rootStack.addArrangedSubview(headerRow)
+        rootStack.addArrangedSubview(cardsStack)
+        rootStack.addArrangedSubview(hintLabel)
+
+        NSLayoutConstraint.activate([
+            headerRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
+            cardsStack.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
+            hintLabel.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
+        ])
+    }
+
+    private func wireCallbacks() {
+        panel.onCancel = { [weak self] in
+            self?.cancelSession()
+        }
+
+        containerView.onDragEntered = { [weak self] in
+            self?.handlePanelDragEntered()
+        }
+
+        containerView.onDragExited = { [weak self] in
+            self?.handlePanelDragExited()
+        }
+
+        for card in cardsByTarget.values {
+            card.onDragEntered = { [weak self] _ in
+                self?.handlePanelDragEntered()
+            }
+            card.onDragExited = { [weak self] _ in
+                self?.handlePanelDragExited()
+            }
+            card.onDropFiles = { [weak self] target, urls in
+                self?.handleCardDrop(target: target, urls: urls) ?? false
+            }
+            card.onClick = { [weak self] target in
+                _ = self?.selectTarget(target)
+            }
+        }
+    }
+
+    // MARK: - Target Configuration & Presentation
+
+    @discardableResult
+    private func refreshVisibleTargets(showShortcutNumbers: Bool) -> Bool {
+        var visible: [ShareTargetID] = []
+        for targetID in ShareTargetID.allCases {
+            guard store.isShareTargetEnabled(targetID) else {
+                cardsByTarget[targetID]?.isHidden = true
+                continue
+            }
+            let avail = dispatcher.availability(for: targetID)
+            guard avail != .notInstalled else {
+                cardsByTarget[targetID]?.isHidden = true
+                continue
+            }
+            visible.append(targetID)
+        }
+
+        visibleTargetIDs = visible
+        guard !visible.isEmpty else { return false }
+
+        for (index, targetID) in visible.enumerated() {
+            guard let card = cardsByTarget[targetID] else { continue }
+            let avail = dispatcher.availability(for: targetID)
+            let icon = dispatcher.cachedIcon(for: targetID)
+            card.configure(
+                icon: icon,
+                availability: avail,
+                shortcutNumber: showShortcutNumbers ? (index + 1) : nil
+            )
+            card.resetHighlight()
+            card.isHidden = false
+        }
+        return true
+    }
+
+    private func updateHeaderAndHint(for urls: [URL], mode: QuickDropSessionState) {
+        summaryLabel.stringValue = QuickDropFileValidator.summaryTitle(for: urls)
+        switch mode {
+        case .hoveringDrag:
+            headerTitleLabel.stringValue = "拖放至目标发送"
+            hintLabel.stringValue = "移至下方目标松手即可发送"
+        case .awaitingSelection:
+            headerTitleLabel.stringValue = "选择发送目标"
+            let shortcutHint = visibleTargetIDs.count > 1 ? "1–\(visibleTargetIDs.count)" : "1"
+            hintLabel.stringValue = "点击或按 \(shortcutHint) 发送 · Esc 取消"
+        case .idle, .takingOff:
+            break
+        }
+    }
+
+    private func panelWidth(forTargetCount count: Int) -> CGFloat {
+        switch count {
+        case 1: return 156
+        case 2: return 234
+        default: return 312
+        }
+    }
+
+    private func presentPanel(relativeTo button: NSStatusBarButton?, activateForKeys: Bool) {
+        let wasVisible = panel.isVisible
+        if !wasVisible {
+            onWillOpen?()
+            let frontmost = NSWorkspace.shared.frontmostApplication
+            if frontmost?.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+                previousFrontmostApp = frontmost
+            } else {
+                previousFrontmostApp = nil
+            }
+        }
+
+        let width = panelWidth(forTargetCount: visibleTargetIDs.count)
+        let height: CGFloat = 152
+        var targetFrame: NSRect?
+
+        if let button, let buttonWindow = button.window {
+            let buttonFrameInScreen = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
+            let screenFrame = (buttonWindow.screen ?? NSScreen.main)?.visibleFrame
+                ?? NSScreen.screens.first?.visibleFrame
+                ?? .zero
+            let margin: CGFloat = 8
+            var originX = buttonFrameInScreen.midX - width / 2.0
+            originX = min(originX, screenFrame.maxX - width - margin)
+            originX = max(originX, screenFrame.minX + margin)
+            let originY = max(screenFrame.minY + margin, buttonFrameInScreen.minY - height - 6)
+            let finalFrame = NSRect(x: round(originX), y: round(originY), width: width, height: height)
+            targetFrame = finalFrame
+            if !wasVisible {
+                let startFrame = NSRect(x: finalFrame.origin.x, y: finalFrame.origin.y + 6, width: width, height: height)
+                panel.setFrame(startFrame, display: true)
+            } else {
+                panel.setFrame(finalFrame, display: true)
+            }
+        } else {
+            panel.setContentSize(NSSize(width: width, height: height))
+        }
+
+        panel.contentView?.layoutSubtreeIfNeeded()
+        panel.invalidateShadow()
+
+        if !wasVisible {
+            panel.alphaValue = 0.0
+        }
+
+        if activateForKeys {
+            NSApp.activate(ignoringOtherApps: true)
+            panel.makeKeyAndOrderFront(nil)
+        } else {
+            panel.orderFrontRegardless()
+        }
+
+        if !wasVisible {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.22
+                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+                panel.animator().alphaValue = 1.0
+                if let finalFrame = targetFrame {
+                    panel.animator().setFrame(finalFrame, display: true)
+                }
+            }
+        }
+
+        installEventMonitors()
+    }
+
+    private func closeInternal(restoreFocus: Bool) {
+        teardownActiveResources()
+        pendingFileURLs.removeAll()
+        state = .idle
+        isDraggingInsidePanel = false
+
+        for card in cardsByTarget.values {
+            card.resetHighlight()
+        }
+
+        if panel.isVisible {
+            panel.orderOut(nil)
+        }
+
+        let appToRestore = previousFrontmostApp
+        previousFrontmostApp = nil
+        if restoreFocus, let appToRestore, !appToRestore.isTerminated {
+            appToRestore.activate(options: [])
+        }
+    }
+
+    // MARK: - Drag Grace Handoff & Watchdog
+
+    private func handlePanelDragEntered() {
+        isDraggingInsidePanel = true
+        cancelGraceDismiss()
+    }
+
+    private func handlePanelDragExited() {
+        isDraggingInsidePanel = false
+        guard state == .hoveringDrag else { return }
+        scheduleGraceDismiss()
+    }
+
+    private func scheduleGraceDismiss() {
+        cancelGraceDismiss()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.state == .hoveringDrag, !self.isDraggingInsidePanel else { return }
+            let mouse = NSEvent.mouseLocation
+            if self.panel.frame.contains(mouse) {
+                return
+            }
+            if let button = self.anchorButton, let buttonWindow = button.window {
+                let anchorFrame = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
+                if anchorFrame.contains(mouse) {
+                    return
+                }
+            }
+            self.cancelSession()
+        }
+        graceDismissWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
+    }
+
+    private func cancelGraceDismiss() {
+        graceDismissWorkItem?.cancel()
+        graceDismissWorkItem = nil
+    }
+
+    private func startHoverWatchdog() {
+        stopHoverWatchdog()
+        hoverWatchdogTimer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { [weak self] timer in
+            guard let self, self.state == .hoveringDrag else {
+                timer.invalidate()
+                self?.hoverWatchdogTimer = nil
+                return
+            }
+            if !self.isDragButtonHeld() {
+                // Mouse button was released outside our drop zones -> clean dismissal
+                self.cancelSession()
+            }
+        }
+    }
+
+    private func stopHoverWatchdog() {
+        hoverWatchdogTimer?.invalidate()
+        hoverWatchdogTimer = nil
+    }
+
+    // MARK: - Event Monitors (Active ONLY while visible)
+
+    private func installEventMonitors() {
+        removeEventMonitors()
+
+        globalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            guard let self, self.panel.isVisible else { return }
+            let mouseLocation = NSEvent.mouseLocation
+            if self.panel.frame.contains(mouseLocation) {
+                return
+            }
+            if let button = self.anchorButton, let buttonWindow = button.window {
+                let anchorFrame = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
+                if anchorFrame.contains(mouseLocation) {
+                    return
+                }
+            }
+            self.cancelSession()
+        }
+
+        localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
+            guard let self, self.panel.isVisible else { return event }
+            if event.keyCode == 53 { // Escape
+                self.cancelSession()
+                return nil
+            }
+            if self.state == .awaitingSelection,
+               let chars = event.charactersIgnoringModifiers,
+               self.handleShortcutCharacter(chars) {
+                return nil
+            }
+            return event
+        }
+    }
+
+    @discardableResult
+    private func handleShortcutCharacter(_ chars: String) -> Bool {
+        guard state == .awaitingSelection,
+              chars.count == 1,
+              let digit = Int(chars),
+              digit >= 1,
+              digit <= visibleTargetIDs.count else {
+            return false
+        }
+        let target = visibleTargetIDs[digit - 1]
+        _ = selectTarget(target)
+        return true
+    }
+
+    private func removeEventMonitors() {
+        if let monitor = globalClickMonitor {
+            NSEvent.removeMonitor(monitor)
+            globalClickMonitor = nil
+        }
+        if let monitor = localKeyMonitor {
+            NSEvent.removeMonitor(monitor)
+            localKeyMonitor = nil
+        }
+    }
+
+    private func teardownActiveResources() {
+        cancelGraceDismiss()
+        stopHoverWatchdog()
+        removeEventMonitors()
+    }
+}

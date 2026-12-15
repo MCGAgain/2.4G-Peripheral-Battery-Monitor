@@ -21,6 +21,145 @@ private final class SubtleCardView: NSView {
     }
 }
 
+private final class InteractiveQuickDropRowView: NSView {
+    var onClick: (() -> Void)?
+
+    private var isHovered: Bool = false
+    private var isPressed: Bool = false
+    private var trackingArea: NSTrackingArea?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = 8
+        layer?.masksToBounds = true
+        translatesAutoresizingMaskIntoConstraints = false
+        setupContent()
+        updateBackground()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        if let trackingArea {
+            removeTrackingArea(trackingArea)
+        }
+        onClick = nil
+    }
+
+    private func setupContent() {
+        let row = NSStackView()
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 6
+        row.translatesAutoresizingMaskIntoConstraints = false
+
+        let iconConfig = NSImage.SymbolConfiguration(pointSize: 11, weight: .medium)
+        let iconImg = NSImage(systemSymbolName: "paperplane.fill", accessibilityDescription: "隔空快传")?
+            .withSymbolConfiguration(iconConfig)
+        iconImg?.isTemplate = true
+        let iconView = NSImageView()
+        iconView.image = iconImg
+        iconView.contentTintColor = .secondaryLabelColor
+
+        let title = NSTextField(labelWithString: "隔空快传")
+        title.font = .systemFont(ofSize: 11.5, weight: .medium)
+        title.textColor = .labelColor
+
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        let actionHint = NSTextField(labelWithString: "选择文件")
+        actionHint.font = .systemFont(ofSize: 10.5, weight: .regular)
+        actionHint.textColor = .secondaryLabelColor
+
+        let chevronConfig = NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold)
+        let chevronImg = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?
+            .withSymbolConfiguration(chevronConfig)
+        chevronImg?.isTemplate = true
+        let chevronView = NSImageView()
+        chevronView.image = chevronImg
+        chevronView.contentTintColor = .tertiaryLabelColor
+
+        row.addArrangedSubview(iconView)
+        row.addArrangedSubview(title)
+        row.addArrangedSubview(spacer)
+        row.addArrangedSubview(actionHint)
+        row.addArrangedSubview(chevronView)
+
+        addSubview(row)
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 32),
+            row.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+            row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 9),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -9),
+        ])
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = trackingArea {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateBackground()
+    }
+
+    private func updateBackground() {
+        let alpha: CGFloat
+        if isPressed {
+            alpha = 0.12
+        } else if isHovered {
+            alpha = 0.09
+        } else {
+            alpha = 0.055
+        }
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(alpha).cgColor
+        }
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        updateBackground()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        isPressed = false
+        updateBackground()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        isPressed = true
+        updateBackground()
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        let inside = bounds.contains(pt)
+        isPressed = false
+        updateBackground()
+        if inside {
+            onClick?()
+        }
+    }
+}
+
 /// Stats-style frosted-glass popover content with a clean Dashboard view and an in-place
 /// Settings & Multi-Device Management control page.
 public final class PopoverContentViewController: NSViewController {
@@ -36,6 +175,9 @@ public final class PopoverContentViewController: NSViewController {
     private let onToggleLoginItem: (Bool) -> Bool
     private let loginItemStatus: () -> (enabled: Bool, hint: String?)
     private let onQuit: () -> Void
+    private let onPickFilesForQuickDrop: (() -> Void)?
+    private let shareTargetAvailability: (ShareTargetID) -> ShareTargetAvailability
+    private let onOpenSharingSettings: (() -> Void)?
 
     public var onPreferredSizeChanged: (() -> Void)?
 
@@ -51,10 +193,13 @@ public final class PopoverContentViewController: NSViewController {
     private let cardsGridStack = NSStackView()
     private let sparklineView = BatterySparklineView()
     private let detailsStack = NSStackView()
+    private let quickDropActionRow = InteractiveQuickDropRowView()
 
     private let settingsContainer = NSStackView()
     private let managedDevicesStack = NSStackView()
     private let layoutStack = NSStackView()
+    private let quickDropSwitch = NSSwitch()
+    private let shareTargetsStack = NSStackView()
     private let loginSwitch = NSSwitch()
     private let loginHintLabel = NSTextField(labelWithString: "")
     private let lowBatterySwitch = NSSwitch()
@@ -63,6 +208,7 @@ public final class PopoverContentViewController: NSViewController {
     private var switchToDeviceID: [ObjectIdentifier: String] = [:]
     private var removeButtonToDeviceID: [ObjectIdentifier: String] = [:]
     private var layoutButtonToLayout: [ObjectIdentifier: MenuBarLayout] = [:]
+    private var switchToShareTarget: [ObjectIdentifier: ShareTargetID] = [:]
     private var gaugesByDeviceID: [String: CircularGaugeView] = [:]
     private var isPopoverVisible: Bool = false
 
@@ -77,14 +223,24 @@ public final class PopoverContentViewController: NSViewController {
         onRefresh: @escaping () -> Void,
         onToggleLoginItem: @escaping (Bool) -> Bool,
         loginItemStatus: @escaping () -> (enabled: Bool, hint: String?),
-        onQuit: @escaping () -> Void
+        onQuit: @escaping () -> Void,
+        onPickFilesForQuickDrop: (() -> Void)? = nil,
+        shareTargetAvailability: @escaping (ShareTargetID) -> ShareTargetAvailability = { _ in .ready },
+        onOpenSharingSettings: (() -> Void)? = nil
     ) {
         self.store = store
         self.onRefresh = onRefresh
         self.onToggleLoginItem = onToggleLoginItem
         self.loginItemStatus = loginItemStatus
         self.onQuit = onQuit
+        self.onPickFilesForQuickDrop = onPickFilesForQuickDrop
+        self.shareTargetAvailability = shareTargetAvailability
+        self.onOpenSharingSettings = onOpenSharingSettings
         super.init(nibName: nil, bundle: nil)
+    }
+
+    internal func triggerQuickDropPickerForTesting() {
+        onPickFilesForQuickDrop?()
     }
 
     required init?(coder: NSCoder) {
@@ -249,10 +405,15 @@ public final class PopoverContentViewController: NSViewController {
         footerRow.addArrangedSubview(spacer)
         footerRow.addArrangedSubview(quitBtn)
 
+        quickDropActionRow.onClick = { [weak self] in
+            self?.onPickFilesForQuickDrop?()
+        }
+
         dashboardContainer.addArrangedSubview(cardsGridStack)
         dashboardContainer.addArrangedSubview(sparklineView)
         dashboardContainer.addArrangedSubview(makeSeparator())
         dashboardContainer.addArrangedSubview(detailsStack)
+        dashboardContainer.addArrangedSubview(quickDropActionRow)
         dashboardContainer.addArrangedSubview(makeSeparator())
         dashboardContainer.addArrangedSubview(footerRow)
 
@@ -262,6 +423,7 @@ public final class PopoverContentViewController: NSViewController {
             sparklineView.widthAnchor.constraint(equalTo: dashboardContainer.widthAnchor),
             sparklineView.heightAnchor.constraint(equalToConstant: 48),
             detailsStack.widthAnchor.constraint(equalTo: dashboardContainer.widthAnchor),
+            quickDropActionRow.widthAnchor.constraint(equalTo: dashboardContainer.widthAnchor),
             footerRow.widthAnchor.constraint(equalTo: dashboardContainer.widthAnchor),
         ])
     }
@@ -317,6 +479,22 @@ public final class PopoverContentViewController: NSViewController {
 
         settingsContainer.addArrangedSubview(makeSeparator())
 
+        // 4. Cross-Device Quick Drop settings
+        settingsContainer.addArrangedSubview(makeSectionHeader("隔空快传"))
+
+        quickDropSwitch.controlSize = .mini
+        quickDropSwitch.target = self
+        quickDropSwitch.action = #selector(handleQuickDropSwitchChanged)
+        settingsContainer.addArrangedSubview(makeSwitchRow(label: "菜单栏拖拽与快传", toggle: quickDropSwitch))
+
+        shareTargetsStack.orientation = .vertical
+        shareTargetsStack.alignment = .leading
+        shareTargetsStack.spacing = 6
+        shareTargetsStack.translatesAutoresizingMaskIntoConstraints = false
+        settingsContainer.addArrangedSubview(shareTargetsStack)
+
+        settingsContainer.addArrangedSubview(makeSeparator())
+
         let quitBtn = makeMinimalTextButton(title: "退出 BatteryMonitor", action: #selector(handleQuitClicked))
         settingsContainer.addArrangedSubview(quitBtn)
 
@@ -324,6 +502,7 @@ public final class PopoverContentViewController: NSViewController {
             settingsContainer.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             managedDevicesStack.widthAnchor.constraint(equalTo: settingsContainer.widthAnchor),
             layoutStack.widthAnchor.constraint(equalTo: settingsContainer.widthAnchor),
+            shareTargetsStack.widthAnchor.constraint(equalTo: settingsContainer.widthAnchor),
         ])
     }
 
@@ -333,6 +512,7 @@ public final class PopoverContentViewController: NSViewController {
         clearStack(cardsGridStack)
         clearStack(detailsStack)
         gaugesByDeviceID.removeAll()
+        quickDropActionRow.isHidden = !store.quickDropEnabled || onPickFilesForQuickDrop == nil
 
         if devices.isEmpty {
             let emptyCard = SubtleCardView()
@@ -413,9 +593,11 @@ public final class PopoverContentViewController: NSViewController {
     private func rebuildSettings(devices: [DeviceSnapshot]) {
         clearStack(managedDevicesStack)
         clearStack(layoutStack)
+        clearStack(shareTargetsStack)
         switchToDeviceID.removeAll()
         removeButtonToDeviceID.removeAll()
         layoutButtonToLayout.removeAll()
+        switchToShareTarget.removeAll()
 
         if devices.isEmpty {
             let empty = NSTextField(labelWithString: "插入 2.4G 接收器后自动发现设备")
@@ -454,6 +636,80 @@ public final class PopoverContentViewController: NSViewController {
 
         lowBatterySwitch.state = store.lowBatteryAlertsEnabled ? .on : .off
         widgetSyncSwitch.state = store.syncToMacOSBatteryWidget ? .on : .off
+        quickDropSwitch.state = store.quickDropEnabled ? .on : .off
+
+        shareTargetsStack.isHidden = !store.quickDropEnabled
+        if store.quickDropEnabled {
+            for target in ShareTargetID.allCases {
+                let row = makeShareTargetSettingRow(for: target)
+                shareTargetsStack.addArrangedSubview(row)
+                row.widthAnchor.constraint(equalTo: shareTargetsStack.widthAnchor).isActive = true
+            }
+        }
+    }
+
+    private func makeShareTargetSettingRow(for target: ShareTargetID) -> NSView {
+        let card = SubtleCardView()
+
+        let row = NSStackView()
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 6
+        row.translatesAutoresizingMaskIntoConstraints = false
+
+        let availability = shareTargetAvailability(target)
+
+        let textStack = NSStackView()
+        textStack.orientation = .vertical
+        textStack.alignment = .leading
+        textStack.spacing = 1
+
+        let nameLabel = NSTextField(labelWithString: target.displayName)
+        nameLabel.font = .systemFont(ofSize: 11.5, weight: .medium)
+        nameLabel.textColor = .labelColor
+
+        let statusLabel = NSTextField(labelWithString: "\(target.subtitle) · \(availability.localizedStatusLabel)")
+        statusLabel.font = .systemFont(ofSize: 10, weight: .regular)
+        statusLabel.textColor = .secondaryLabelColor
+
+        textStack.addArrangedSubview(nameLabel)
+        textStack.addArrangedSubview(statusLabel)
+
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        row.addArrangedSubview(textStack)
+        row.addArrangedSubview(spacer)
+
+        if availability == .extensionDisabled {
+            let enableBtn = NSButton()
+            enableBtn.bezelStyle = .inline
+            enableBtn.isBordered = false
+            enableBtn.title = "去开启"
+            enableBtn.font = .systemFont(ofSize: 10.5, weight: .medium)
+            enableBtn.contentTintColor = .controlAccentColor
+            enableBtn.target = self
+            enableBtn.action = #selector(handleOpenSharingSettingsClicked)
+            row.addArrangedSubview(enableBtn)
+        }
+
+        let toggle = NSSwitch()
+        toggle.controlSize = .mini
+        toggle.state = store.isShareTargetEnabled(target) ? .on : .off
+        toggle.isEnabled = (availability != .notInstalled)
+        toggle.target = self
+        toggle.action = #selector(handleShareTargetSwitchChanged(_:))
+        switchToShareTarget[ObjectIdentifier(toggle)] = target
+        row.addArrangedSubview(toggle)
+
+        card.addSubview(row)
+        NSLayoutConstraint.activate([
+            row.topAnchor.constraint(equalTo: card.topAnchor, constant: 6),
+            row.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -6),
+            row.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 8),
+            row.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -8),
+        ])
+        return card
     }
 
     private func makeDeviceCard(for snapshot: DeviceSnapshot) -> NSView {
@@ -719,5 +975,20 @@ public final class PopoverContentViewController: NSViewController {
 
     @objc private func handleWidgetSyncSwitchChanged() {
         store.syncToMacOSBatteryWidget = (widgetSyncSwitch.state == .on)
+    }
+
+    @objc private func handleQuickDropSwitchChanged() {
+        store.quickDropEnabled = (quickDropSwitch.state == .on)
+        reloadData()
+    }
+
+    @objc private func handleShareTargetSwitchChanged(_ sender: NSSwitch) {
+        guard let target = switchToShareTarget[ObjectIdentifier(sender)] else { return }
+        store.setShareTargetEnabled(sender.state == .on, for: target)
+        reloadData()
+    }
+
+    @objc private func handleOpenSharingSettingsClicked() {
+        onOpenSharingSettings?()
     }
 }

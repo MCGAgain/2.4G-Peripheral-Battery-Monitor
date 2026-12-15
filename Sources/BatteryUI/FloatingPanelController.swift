@@ -1,6 +1,6 @@
 import AppKit
 
-private final class BorderedVibrancyView: NSVisualEffectView {
+internal final class BorderedVibrancyView: NSVisualEffectView {
     static let cornerRadius: CGFloat = 12
 
     override init(frame frameRect: NSRect) {
@@ -52,7 +52,7 @@ private final class BorderedVibrancyView: NSVisualEffectView {
     }
 }
 
-private final class NonActivatingPanel: NSPanel {
+internal final class NonActivatingPanel: NSPanel {
     var onCancel: (() -> Void)?
 
     override var canBecomeKey: Bool { true }

@@ -53,6 +53,8 @@ public final class BatteryStore {
         static let alertsEnabled = "batterymonitor.lowBatteryAlertsEnabled"
         static let widgetSyncEnabled = "batterymonitor.syncToMacOSBatteryWidget"
         static let cachedDevices = "batterymonitor.cachedDevices"
+        static let quickDropEnabled = "batterymonitor.quickDropEnabled"
+        static let enabledShareTargets = "batterymonitor.enabledShareTargets"
     }
 
     private let lock = NSLock()
@@ -65,6 +67,8 @@ public final class BatteryStore {
     private var _layout: MenuBarLayout
     private var _lowBatteryAlertsEnabled: Bool
     private var _syncToMacOSBatteryWidget: Bool
+    private var _quickDropEnabled: Bool
+    private var _enabledShareTargets: Set<ShareTargetID>
 
     public var onChange: (() -> Void)?
     public var onAlert: ((LowBatteryAlert) -> Void)?
@@ -96,6 +100,18 @@ public final class BatteryStore {
             self._syncToMacOSBatteryWidget = defaults.bool(forKey: Keys.widgetSyncEnabled)
         } else {
             self._syncToMacOSBatteryWidget = true
+        }
+
+        if defaults.object(forKey: Keys.quickDropEnabled) != nil {
+            self._quickDropEnabled = defaults.bool(forKey: Keys.quickDropEnabled)
+        } else {
+            self._quickDropEnabled = true
+        }
+
+        if let rawTargets = defaults.stringArray(forKey: Keys.enabledShareTargets) {
+            self._enabledShareTargets = Set(rawTargets.compactMap(ShareTargetID.init(rawValue:)))
+        } else {
+            self._enabledShareTargets = Set(ShareTargetID.allCases)
         }
 
         loadCachedDevices()
@@ -161,6 +177,61 @@ public final class BatteryStore {
             if changed {
                 onChange?()
             }
+        }
+    }
+
+    public var quickDropEnabled: Bool {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _quickDropEnabled
+        }
+        set {
+            let changed: Bool
+            lock.lock()
+            changed = (_quickDropEnabled != newValue)
+            _quickDropEnabled = newValue
+            if changed {
+                defaults.set(newValue, forKey: Keys.quickDropEnabled)
+            }
+            lock.unlock()
+            if changed {
+                onChange?()
+            }
+        }
+    }
+
+    public var enabledShareTargets: Set<ShareTargetID> {
+        lock.lock()
+        defer { lock.unlock() }
+        return _enabledShareTargets
+    }
+
+    public func isShareTargetEnabled(_ target: ShareTargetID) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return _enabledShareTargets.contains(target)
+    }
+
+    public func setShareTargetEnabled(_ enabled: Bool, for target: ShareTargetID) {
+        let changed: Bool
+        lock.lock()
+        let currentlyEnabled = _enabledShareTargets.contains(target)
+        changed = (currentlyEnabled != enabled)
+        if changed {
+            if enabled {
+                _enabledShareTargets.insert(target)
+            } else {
+                _enabledShareTargets.remove(target)
+            }
+            let persisted = ShareTargetID.allCases
+                .filter { _enabledShareTargets.contains($0) }
+                .map(\.rawValue)
+            defaults.set(persisted, forKey: Keys.enabledShareTargets)
+        }
+        lock.unlock()
+        if changed {
+            onChange?()
         }
     }
 
