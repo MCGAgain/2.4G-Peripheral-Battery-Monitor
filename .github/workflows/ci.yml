@@ -8,7 +8,8 @@ on:
 
 jobs:
   build-and-test:
-    runs-on: macos-26
+    # Keep CI off the congested arm64 queue. Release still tests natively on arm64.
+    runs-on: macos-26-intel
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -21,6 +22,7 @@ jobs:
 
       - name: Verify DMG artifact
         run: |
+          lipo -verify_arch arm64 build/BatteryMonitor.app/Contents/MacOS/BatteryMonitor
           hdiutil verify dist/BatteryMonitor-*-arm64.dmg
           codesign --verify --deep --strict build/BatteryMonitor.app
 

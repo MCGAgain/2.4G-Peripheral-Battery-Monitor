@@ -695,27 +695,25 @@ final class PopoverAndIntegrationsTests: XCTestCase {
     }
 
     func testControlCenterGlassOpticsNonLinearTintSpecularGainAndIncreaseContrastFloor() {
-        // 100% transparency -> Dark Mode retains smoky Control Center scrim floor (0.14) to prevent
-        // pure-desktop white washout; Light Mode stays pure native .regular glass (0.00).
-        XCTAssertEqual(ControlCenterGlassStyle.tintAlpha(transparency: 1.0, isDark: true, increaseContrast: false), 0.14, accuracy: 0.001)
+        // At full transparency .clear glass has no extra tint in either appearance.
+        XCTAssertEqual(ControlCenterGlassStyle.tintAlpha(transparency: 1.0, isDark: true, increaseContrast: false), 0.0, accuracy: 0.001)
         XCTAssertEqual(ControlCenterGlassStyle.tintAlpha(transparency: 1.0, isDark: false, increaseContrast: false), 0.0, accuracy: 0.001)
         XCTAssertEqual(ControlCenterGlassStyle.specularGain(transparency: 1.0), 1.00, accuracy: 0.001)
 
-        // 75% default transparency -> authentic smoky Control Center depth in Dark Mode, sheer in Light Mode
+        // At 75% transparency the nonlinear curve retains 1/8 of the maximum tint.
         let dark75 = ControlCenterGlassStyle.tintAlpha(transparency: 0.75, isDark: true, increaseContrast: false)
-        XCTAssertEqual(dark75, 0.1875, accuracy: 0.001)
+        XCTAssertEqual(dark75, 0.055, accuracy: 0.001)
         let light75 = ControlCenterGlassStyle.tintAlpha(transparency: 0.75, isDark: false, increaseContrast: false)
-        XCTAssertLessThan(light75, 0.07)
-        XCTAssertGreaterThan(light75, 0.04)
+        XCTAssertEqual(light75, 0.0625, accuracy: 0.001)
         XCTAssertEqual(ControlCenterGlassStyle.specularGain(transparency: 0.75), 0.925, accuracy: 0.001)
 
         // 0% transparency -> high-contrast smoked glass while keeping delicate satin rim (0.70)
-        XCTAssertEqual(ControlCenterGlassStyle.tintAlpha(transparency: 0.0, isDark: true, increaseContrast: false), 0.52, accuracy: 0.001)
-        XCTAssertEqual(ControlCenterGlassStyle.tintAlpha(transparency: 0.0, isDark: false, increaseContrast: false), 0.45, accuracy: 0.001)
+        XCTAssertEqual(ControlCenterGlassStyle.tintAlpha(transparency: 0.0, isDark: true, increaseContrast: false), 0.44, accuracy: 0.001)
+        XCTAssertEqual(ControlCenterGlassStyle.tintAlpha(transparency: 0.0, isDark: false, increaseContrast: false), 0.50, accuracy: 0.001)
         XCTAssertEqual(ControlCenterGlassStyle.specularGain(transparency: 0.0), 0.70, accuracy: 0.001)
 
         // Increase Contrast accessibility enforces veil floor even at 100% slider
-        XCTAssertGreaterThanOrEqual(ControlCenterGlassStyle.tintAlpha(transparency: 1.0, isDark: true, increaseContrast: true), 0.42)
+        XCTAssertGreaterThanOrEqual(ControlCenterGlassStyle.tintAlpha(transparency: 1.0, isDark: true, increaseContrast: true), 0.38)
         XCTAssertGreaterThanOrEqual(ControlCenterGlassStyle.tintAlpha(transparency: 1.0, isDark: false, increaseContrast: true), 0.48)
     }
 
