@@ -494,6 +494,15 @@ internal final class PanelSurfaceHost {
 
         if swappedContentView {
             panel.contentView?.layoutSubtreeIfNeeded()
+            if panel.isVisible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+               let layer = panel.contentView?.layer {
+                let transition = CATransition()
+                transition.type = .fade
+                transition.duration = 0.22
+                transition.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
+                transition.isRemovedOnCompletion = true
+                layer.add(transition, forKey: "apple.surface.modeFade")
+            }
         }
         if swappedContentView || forceShadowInvalidation {
             panel.invalidateShadow()

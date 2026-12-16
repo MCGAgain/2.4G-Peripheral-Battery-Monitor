@@ -546,6 +546,7 @@ public final class PopoverContentViewController: NSViewController {
     private var openAppButtonToShareTarget: [ObjectIdentifier: ShareTargetID] = [:]
     private var gaugesByDeviceID: [String: CircularGaugeView] = [:]
     private var isPopoverVisible: Bool = false
+    private var pendingAppearanceSwapWorkItem: DispatchWorkItem?
 
     private static let timeFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -583,6 +584,11 @@ public final class PopoverContentViewController: NSViewController {
         fatalError("init(coder:) has not been implemented")
     }
 
+    deinit {
+        pendingAppearanceSwapWorkItem?.cancel()
+        pendingAppearanceSwapWorkItem = nil
+    }
+
     // MARK: - Internal Accessors & Testing Hooks
 
     internal var dashboardBloomModules: [NSView] {
@@ -615,7 +621,7 @@ public final class PopoverContentViewController: NSViewController {
 
     internal func setAppearanceModeForTesting(_ mode: AppearanceMode) {
         appearanceModeControl.selectedSegment = (mode == .classicFrosted) ? 0 : 1
-        handleAppearanceModeChanged(appearanceModeControl)
+        applyAppearanceModeSelection(mode, deferSurfaceSwap: false)
     }
 
     internal func setGlassSliderForTesting(_ value: Double) {
@@ -776,6 +782,28 @@ public final class PopoverContentViewController: NSViewController {
         applyAllAppearanceStyles()
 
         if sliderVisibilityChanged {
+            if !shouldHideSlider && isPopoverVisible && !AppleSpringMotion.reduceMotion {
+                transparencySliderSection.wantsLayer = true
+                if let layer = transparencySliderSection.layer {
+                    let fade = CABasicAnimation(keyPath: "opacity")
+                    fade.fromValue = Float(0.0)
+                    fade.toValue = Float(1.0)
+                    fade.duration = 0.20
+                    fade.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
+                    fade.isRemovedOnCompletion = true
+                    layer.add(fade, forKey: "apple.slider.fade")
+
+                    let slide = CASpringAnimation(keyPath: "transform.translation.y")
+                    slide.fromValue = CGFloat(6.0)
+                    slide.toValue = CGFloat(0.0)
+                    slide.mass = 0.8
+                    slide.stiffness = 340
+                    slide.damping = 28
+                    slide.duration = max(0.20, slide.settlingDuration)
+                    slide.isRemovedOnCompletion = true
+                    layer.add(slide, forKey: "apple.slider.slide")
+                }
+            }
             view.layoutSubtreeIfNeeded()
             onAnimatedSizeChanged?()
         }
@@ -799,6 +827,8 @@ public final class PopoverContentViewController: NSViewController {
         if visible {
             applyAllAppearanceStyles()
         } else {
+            pendingAppearanceSwapWorkItem?.cancel()
+            pendingAppearanceSwapWorkItem = nil
             AppleSpringMotion.clearPageAnimations(on: allPageContainers + [titlePillModule])
         }
     }
@@ -1230,11 +1260,21 @@ public final class PopoverContentViewController: NSViewController {
 
         let sectionHeader = makeSectionHeader("外观")
 
-        // Native macOS 26/27 segmented control with Liquid Glass morphing pill indicator
+        // Native macOS 26/27 segmented control with Liquid Glass capsule tab indicator
         appearanceModeControl.segmentCount = 2
         appearanceModeControl.trackingMode = .selectOne
         appearanceModeControl.segmentDistribution = .fillEqually
         appearanceModeControl.controlSize = .regular
+        if #available(macOS 26.0, *),
+           appearanceModeControl.responds(to: NSSelectorFromString("setBorderShape:")) {
+            // NSControlBorderShapeCapsule = 1
+            appearanceModeControl.setValue(NSNumber(value: 1), forKey: "borderShape")
+        }
+        if #available(macOS 27.0, *),
+           appearanceModeControl.responds(to: NSSelectorFromString("setRole:")) {
+            // NSSegmentedControlRoleTabs = 1 (enables native Liquid Glass sliding tab pill)
+            appearanceModeControl.setValue(NSNumber(value: 1), forKey: "role")
+        }
         appearanceModeControl.setLabel("经典磨砂", forSegment: 0)
         appearanceModeControl.setLabel(
             LiquidGlassSurfaceView.supportsNativeLiquidGlass ? "液态玻璃" : "通透磨砂",
@@ -2093,8 +2133,29 @@ public final class PopoverContentViewController: NSViewController {
 
     @objc private func handleAppearanceModeChanged(_ sender: NSSegmentedControl) {
         let mode: AppearanceMode = (sender.selectedSegment == 0) ? .classicFrosted : .liquidGlass
-        store.appearanceMode = mode
-        setAppearance(mode: mode, transparency: store.liquidGlassTransparency)
+        applyAppearanceModeSelection(mode, deferSurfaceSwap: isPopoverVisible && !AppleSpringMotion.reduceMotion)
+    }
+
+    private func applyAppearanceModeSelection(_ mode: AppearanceMode, deferSurfaceSwap: Bool) {
+        pendingAppearanceSwapWorkItem?.cancel()
+        pendingAppearanceSwapWorkItem = nil
+
+        guard deferSurfaceSwap else {
+            store.appearanceMode = mode
+            setAppearance(mode: mode, transparency: store.liquidGlassTransparency)
+            return
+        }
+
+        // Let Apple's native macOS 27 NSSegmentedControl sliding glass pill animation run cleanly
+        // uninterrupted (~190ms) BEFORE reparenting panel.contentView / glass modules.
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.pendingAppearanceSwapWorkItem = nil
+            self.store.appearanceMode = mode
+            self.setAppearance(mode: mode, transparency: self.store.liquidGlassTransparency)
+        }
+        pendingAppearanceSwapWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.19, execute: work)
     }
 
     @objc private func handleGlassSliderChanged(_ sender: NSSlider) {
