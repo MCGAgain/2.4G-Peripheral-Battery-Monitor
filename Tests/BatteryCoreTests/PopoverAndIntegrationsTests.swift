@@ -175,9 +175,14 @@ final class PopoverAndIntegrationsTests: XCTestCase {
         XCTAssertTrue(devicesTexts.contains("Akko Air 01"))
         XCTAssertTrue(devicesTexts.contains("Mi Mouse 4 Pro"))
 
-        // Toggle menu bar visibility through controller helper / store
+        // Toggle menu bar visibility through controller helper / store and verify live NSSwitch instance
+        // is preserved in place (never destroyed mid-slide!) so Apple's native switch animation stays smooth.
+        let switchBefore = vc.deviceSwitchForTesting(deviceID: keyboard.id)
+        XCTAssertNotNil(switchBefore)
         vc.setDeviceMenuBarVisibility(deviceID: keyboard.id, visible: false)
         XCTAssertEqual(store.snapshot(for: keyboard.id)?.showInMenuBar, false)
+        let switchAfter = vc.deviceSwitchForTesting(deviceID: keyboard.id)
+        XCTAssertTrue(switchBefore === switchAfter, "Toggling device visibility must preserve live NSSwitch instance for smooth sliding animation")
 
         // Remove disconnected device through controller action
         vc.removeManagedDevice(deviceID: mouse.id)

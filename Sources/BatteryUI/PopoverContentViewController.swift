@@ -578,14 +578,24 @@ public final class PopoverContentViewController: NSViewController {
     private let shareTargetsStack = NSStackView()
 
     private var staticModules: [AdaptiveGlassModuleView] = []
-    private var dynamicModules: [AdaptiveGlassModuleView] = []
-    private var dynamicGlassButtons: [GlassActionButton] = []
+    private var dashboardDynamicModules: [AdaptiveGlassModuleView] = []
+    private var devicesDynamicModules: [AdaptiveGlassModuleView] = []
+    private var quickDropDynamicModules: [AdaptiveGlassModuleView] = []
+    private var devicesDynamicGlassButtons: [GlassActionButton] = []
+    private var quickDropDynamicGlassButtons: [GlassActionButton] = []
+
+    private var renderedManagedDevicesFingerprint: [String] = []
+    private var renderedShareTargetsFingerprint: [String] = []
+    private var deviceSwitchByID: [String: NSSwitch] = [:]
+    private var shareTargetSwitchByID: [ShareTargetID: NSSwitch] = [:]
+
     private var switchToDeviceID: [ObjectIdentifier: String] = [:]
     private var removeButtonToDeviceID: [ObjectIdentifier: String] = [:]
     private var layoutButtonToLayout: [ObjectIdentifier: MenuBarLayout] = [:]
     private var switchToShareTarget: [ObjectIdentifier: ShareTargetID] = [:]
     private var openAppButtonToShareTarget: [ObjectIdentifier: ShareTargetID] = [:]
     private var gaugesByDeviceID: [String: CircularGaugeView] = [:]
+    private var lastReportedFittingHeight: CGFloat = 0
     private var isPopoverVisible: Bool = false
     private var pendingAppearanceSwapWorkItem: DispatchWorkItem?
 
@@ -654,6 +664,14 @@ public final class PopoverContentViewController: NSViewController {
 
     internal var isTransparencySliderVisibleForTesting: Bool {
         !transparencySliderSection.isHidden
+    }
+
+    internal func deviceSwitchForTesting(deviceID: String) -> NSSwitch? {
+        deviceSwitchByID[deviceID]
+    }
+
+    internal func shareTargetSwitchForTesting(target: ShareTargetID) -> NSSwitch? {
+        shareTargetSwitchByID[target]
     }
 
     internal func triggerQuickDropPickerForTesting() {
@@ -791,6 +809,7 @@ public final class PopoverContentViewController: NSViewController {
         applyPageVisibility()
         rebuildAllContent()
         view.layoutSubtreeIfNeeded()
+        lastReportedFittingHeight = fittingHeight()
 
         if let onPageTransition {
             onPageTransition(direction)
@@ -861,6 +880,7 @@ public final class PopoverContentViewController: NSViewController {
                 }
             }
             view.layoutSubtreeIfNeeded()
+            lastReportedFittingHeight = fittingHeight()
             onAnimatedSizeChanged?()
         }
     }
@@ -896,7 +916,11 @@ public final class PopoverContentViewController: NSViewController {
     public func reloadData() {
         rebuildAllContent()
         view.layoutSubtreeIfNeeded()
-        onPreferredSizeChanged?()
+        let newHeight = fittingHeight()
+        if abs(newHeight - lastReportedFittingHeight) > 0.5 {
+            lastReportedFittingHeight = newHeight
+            onPreferredSizeChanged?()
+        }
     }
 
     public func fittingHeight() -> CGFloat {
@@ -1251,6 +1275,20 @@ public final class PopoverContentViewController: NSViewController {
         layoutStack.spacing = 6
         layoutStack.translatesAutoresizingMaskIntoConstraints = false
 
+        // Build static radio buttons once so clicking never destroys/recreates them mid-interaction
+        let currentLayout = store.layout
+        for layout in MenuBarLayout.allCases {
+            let btn = NSButton(
+                radioButtonWithTitle: layout.displayTitle,
+                target: self,
+                action: #selector(handleLayoutRadioSelected(_:))
+            )
+            btn.font = .systemFont(ofSize: 11.5, weight: .regular)
+            btn.state = (layout == currentLayout) ? .on : .off
+            layoutButtonToLayout[ObjectIdentifier(btn)] = layout
+            layoutStack.addArrangedSubview(btn)
+        }
+
         layoutInner.addArrangedSubview(layoutHeader)
         layoutInner.addArrangedSubview(layoutStack)
 
@@ -1461,7 +1499,13 @@ public final class PopoverContentViewController: NSViewController {
         for module in staticModules {
             module.setAppearance(mode: mode, transparency: transparency)
         }
-        for module in dynamicModules {
+        for module in dashboardDynamicModules {
+            module.setAppearance(mode: mode, transparency: transparency)
+        }
+        for module in devicesDynamicModules {
+            module.setAppearance(mode: mode, transparency: transparency)
+        }
+        for module in quickDropDynamicModules {
             module.setAppearance(mode: mode, transparency: transparency)
         }
 
@@ -1471,7 +1515,10 @@ public final class PopoverContentViewController: NSViewController {
         settingsButton.setGlassEnabled(enabled)
         dashboardQuitButton.setGlassEnabled(enabled)
         settingsQuitButton.setGlassEnabled(enabled)
-        for btn in dynamicGlassButtons {
+        for btn in devicesDynamicGlassButtons {
+            btn.setGlassEnabled(enabled)
+        }
+        for btn in quickDropDynamicGlassButtons {
             btn.setGlassEnabled(enabled)
         }
     }
@@ -1479,20 +1526,18 @@ public final class PopoverContentViewController: NSViewController {
     // MARK: - Dynamic Rebuild
 
     private func rebuildAllContent() {
-        dynamicModules.removeAll()
-        dynamicGlassButtons.removeAll()
         let allDevices = store.devices
         rebuildDashboard(devices: allDevices)
         rebuildSettings(devices: allDevices)
     }
 
-    private func makeDynamicModule(
+    private func makeModule(
         cornerRadius: CGFloat = 20,
         classicCornerRadius: CGFloat = 12,
         classicShowsCardChrome: Bool = true,
         interactiveGlass: Bool = false
     ) -> AdaptiveGlassModuleView {
-        let module = AdaptiveGlassModuleView(
+        AdaptiveGlassModuleView(
             cornerRadius: cornerRadius,
             classicCornerRadius: classicCornerRadius,
             classicShowsCardChrome: classicShowsCardChrome,
@@ -1500,19 +1545,19 @@ public final class PopoverContentViewController: NSViewController {
             initialMode: currentAppearanceMode,
             initialTransparency: currentTransparency
         )
-        dynamicModules.append(module)
-        return module
     }
 
     private func rebuildDashboard(devices: [DeviceSnapshot]) {
         clearStack(cardsGridStack)
         clearStack(usageRowsStack)
         clearStack(emptyDetailsStack)
+        dashboardDynamicModules.removeAll()
         gaugesByDeviceID.removeAll()
         quickDropActionRow.isHidden = !store.quickDropEnabled || onPickFilesForQuickDrop == nil
 
         if devices.isEmpty {
-            let emptyCard = makeDynamicModule(cornerRadius: 20)
+            let emptyCard = makeModule(cornerRadius: 20)
+            dashboardDynamicModules.append(emptyCard)
             let emptyStack = NSStackView()
             emptyStack.orientation = .vertical
             emptyStack.alignment = .centerX
@@ -1596,82 +1641,85 @@ public final class PopoverContentViewController: NSViewController {
     }
 
     private func rebuildSettings(devices: [DeviceSnapshot]) {
-        clearStack(managedDevicesStack)
-        clearStack(layoutStack)
-        clearStack(shareTargetsStack)
-        switchToDeviceID.removeAll()
-        removeButtonToDeviceID.removeAll()
-        layoutButtonToLayout.removeAll()
-        switchToShareTarget.removeAll()
-        openAppButtonToShareTarget.removeAll()
-
         // Settings Root live summaries
         devicesNavRow.setSummary(devices.isEmpty ? "无设备" : "\(devices.count) 台设备")
         appearanceNavRow.setSummary(formatAppearanceSummary(mode: store.appearanceMode, transparency: store.liquidGlassTransparency))
-        if !store.quickDropEnabled {
-            quickDropNavRow.setSummary("已关闭")
+        updateQuickDropNavSummary()
+
+        // Subpage 1: Devices — preserve live NSSwitch views when device IDs & connection states are unchanged
+        // so Apple's native macOS 27 Liquid Glass switch sliding animation is NEVER interrupted!
+        let devicesFingerprint = devices.map { "\($0.descriptor.id)|\($0.descriptor.name)|\($0.state.rawValue)|\($0.localizedStatusLabel)" }
+        if devicesFingerprint != renderedManagedDevicesFingerprint || managedDevicesStack.arrangedSubviews.isEmpty {
+            renderedManagedDevicesFingerprint = devicesFingerprint
+            clearStack(managedDevicesStack)
+            devicesDynamicModules.removeAll()
+            devicesDynamicGlassButtons.removeAll()
+            switchToDeviceID.removeAll()
+            deviceSwitchByID.removeAll()
+            removeButtonToDeviceID.removeAll()
+
+            if devices.isEmpty {
+                let emptyCard = makeModule(cornerRadius: 18)
+                devicesDynamicModules.append(emptyCard)
+                let empty = NSTextField(labelWithString: "插入 2.4G 接收器后自动发现设备")
+                empty.font = .systemFont(ofSize: 11, weight: .regular)
+                empty.textColor = .secondaryLabelColor
+                empty.alignment = .center
+                empty.translatesAutoresizingMaskIntoConstraints = false
+                emptyCard.bodyContainer.addSubview(empty)
+                NSLayoutConstraint.activate([
+                    empty.topAnchor.constraint(equalTo: emptyCard.bodyContainer.topAnchor, constant: 14),
+                    empty.bottomAnchor.constraint(equalTo: emptyCard.bodyContainer.bottomAnchor, constant: -14),
+                    empty.leadingAnchor.constraint(equalTo: emptyCard.bodyContainer.leadingAnchor, constant: 10),
+                    empty.trailingAnchor.constraint(equalTo: emptyCard.bodyContainer.trailingAnchor, constant: -10),
+                ])
+                managedDevicesStack.addArrangedSubview(emptyCard)
+                emptyCard.widthAnchor.constraint(equalTo: managedDevicesStack.widthAnchor).isActive = true
+            } else {
+                for device in devices {
+                    let row = makeManagedDeviceRow(for: device)
+                    managedDevicesStack.addArrangedSubview(row)
+                    row.widthAnchor.constraint(equalTo: managedDevicesStack.widthAnchor).isActive = true
+                }
+            }
         } else {
-            var installedCount = 0
-            var readyCount = 0
-            for target in ShareTargetID.allCases where store.isShareTargetEnabled(target) {
-                let avail = shareTargetAvailability(target)
-                if avail != .notInstalled {
-                    installedCount += 1
-                    if avail == .ready {
-                        readyCount += 1
+            for device in devices {
+                if let toggle = deviceSwitchByID[device.descriptor.id] {
+                    let desired: NSControl.StateValue = device.showInMenuBar ? .on : .off
+                    if toggle.state != desired {
+                        toggle.state = desired
                     }
                 }
             }
-            quickDropNavRow.setSummary(installedCount > 0 ? "已开启 · \(readyCount)/\(installedCount)" : "已开启")
         }
 
-        // Subpage 1: Devices
-        if devices.isEmpty {
-            let emptyCard = makeDynamicModule(cornerRadius: 18)
-            let empty = NSTextField(labelWithString: "插入 2.4G 接收器后自动发现设备")
-            empty.font = .systemFont(ofSize: 11, weight: .regular)
-            empty.textColor = .secondaryLabelColor
-            empty.alignment = .center
-            empty.translatesAutoresizingMaskIntoConstraints = false
-            emptyCard.bodyContainer.addSubview(empty)
-            NSLayoutConstraint.activate([
-                empty.topAnchor.constraint(equalTo: emptyCard.bodyContainer.topAnchor, constant: 14),
-                empty.bottomAnchor.constraint(equalTo: emptyCard.bodyContainer.bottomAnchor, constant: -14),
-                empty.leadingAnchor.constraint(equalTo: emptyCard.bodyContainer.leadingAnchor, constant: 10),
-                empty.trailingAnchor.constraint(equalTo: emptyCard.bodyContainer.trailingAnchor, constant: -10),
-            ])
-            managedDevicesStack.addArrangedSubview(emptyCard)
-            emptyCard.widthAnchor.constraint(equalTo: managedDevicesStack.widthAnchor).isActive = true
-        } else {
-            for device in devices {
-                let row = makeManagedDeviceRow(for: device)
-                managedDevicesStack.addArrangedSubview(row)
-                row.widthAnchor.constraint(equalTo: managedDevicesStack.widthAnchor).isActive = true
+        // Subpage 2: Menu Bar & Appearance (sync static radio buttons without recreating them)
+        let currentLayout = store.layout
+        for case let btn as NSButton in layoutStack.arrangedSubviews {
+            if let layout = layoutButtonToLayout[ObjectIdentifier(btn)] {
+                let desired: NSControl.StateValue = (layout == currentLayout) ? .on : .off
+                if btn.state != desired {
+                    btn.state = desired
+                }
             }
         }
 
-        // Subpage 2: Menu Bar & Appearance
-        let currentLayout = store.layout
-        for layout in MenuBarLayout.allCases {
-            let btn = NSButton(
-                radioButtonWithTitle: layout.displayTitle,
-                target: self,
-                action: #selector(handleLayoutRadioSelected(_:))
-            )
-            btn.font = .systemFont(ofSize: 11.5, weight: .regular)
-            btn.state = (layout == currentLayout) ? .on : .off
-            layoutButtonToLayout[ObjectIdentifier(btn)] = layout
-            layoutStack.addArrangedSubview(btn)
+        let targetSeg = (store.appearanceMode == .classicFrosted) ? 0 : 1
+        if appearanceModeControl.selectedSegment != targetSeg {
+            appearanceModeControl.selectedSegment = targetSeg
         }
-
-        appearanceModeControl.selectedSegment = (store.appearanceMode == .classicFrosted) ? 0 : 1
         transparencySliderSection.isHidden = (store.appearanceMode != .liquidGlass)
-        glassSlider.doubleValue = store.liquidGlassTransparency
+        if abs(glassSlider.doubleValue - store.liquidGlassTransparency) > 0.001 {
+            glassSlider.doubleValue = store.liquidGlassTransparency
+        }
         updateGlassValueLabel(for: store.liquidGlassTransparency)
 
-        // General switches on Settings Root
+        // General switches on Settings Root (only mutate .state when different so sliding never snaps!)
         let loginState = loginItemStatus()
-        loginSwitch.state = loginState.enabled ? .on : .off
+        let desiredLogin: NSControl.StateValue = loginState.enabled ? .on : .off
+        if loginSwitch.state != desiredLogin {
+            loginSwitch.state = desiredLogin
+        }
         if let hint = loginState.hint, !hint.isEmpty {
             loginHintLabel.stringValue = hint
             loginHintLabel.isHidden = false
@@ -1679,13 +1727,32 @@ public final class PopoverContentViewController: NSViewController {
             loginHintLabel.isHidden = true
         }
 
-        lowBatterySwitch.state = store.lowBatteryAlertsEnabled ? .on : .off
-        widgetSyncSwitch.state = store.syncToMacOSBatteryWidget ? .on : .off
+        let desiredLowBatt: NSControl.StateValue = store.lowBatteryAlertsEnabled ? .on : .off
+        if lowBatterySwitch.state != desiredLowBatt {
+            lowBatterySwitch.state = desiredLowBatt
+        }
+        let desiredWidgetSync: NSControl.StateValue = store.syncToMacOSBatteryWidget ? .on : .off
+        if widgetSyncSwitch.state != desiredWidgetSync {
+            widgetSyncSwitch.state = desiredWidgetSync
+        }
 
-        // Subpage 3: Quick Drop targets grouped into two crisp Control Center glass modules
-        quickDropSwitch.state = store.quickDropEnabled ? .on : .off
+        // Subpage 3: Quick Drop targets — preserve live switches unless target availability changed
+        let desiredQuickDrop: NSControl.StateValue = store.quickDropEnabled ? .on : .off
+        if quickDropSwitch.state != desiredQuickDrop {
+            quickDropSwitch.state = desiredQuickDrop
+        }
         shareTargetsStack.isHidden = !store.quickDropEnabled
-        if store.quickDropEnabled {
+
+        let targetsFingerprint = ShareTargetID.allCases.map { "\($0.rawValue)|\(shareTargetAvailability($0))" }
+        if targetsFingerprint != renderedShareTargetsFingerprint || shareTargetsStack.arrangedSubviews.isEmpty {
+            renderedShareTargetsFingerprint = targetsFingerprint
+            clearStack(shareTargetsStack)
+            quickDropDynamicModules.removeAll()
+            quickDropDynamicGlassButtons.removeAll()
+            switchToShareTarget.removeAll()
+            shareTargetSwitchByID.removeAll()
+            openAppButtonToShareTarget.removeAll()
+
             let nativeCard = makeGroupedShareTargetsModule(
                 headerTitle: nil,
                 targets: ShareTargetID.nativeTargets,
@@ -1701,7 +1768,35 @@ public final class PopoverContentViewController: NSViewController {
             )
             shareTargetsStack.addArrangedSubview(expCard)
             expCard.widthAnchor.constraint(equalTo: shareTargetsStack.widthAnchor).isActive = true
+        } else {
+            for target in ShareTargetID.allCases {
+                if let toggle = shareTargetSwitchByID[target] {
+                    let desired: NSControl.StateValue = store.isShareTargetEnabled(target) ? .on : .off
+                    if toggle.state != desired {
+                        toggle.state = desired
+                    }
+                }
+            }
         }
+    }
+
+    private func updateQuickDropNavSummary() {
+        if !store.quickDropEnabled {
+            quickDropNavRow.setSummary("已关闭")
+            return
+        }
+        var installedCount = 0
+        var readyCount = 0
+        for target in ShareTargetID.allCases where store.isShareTargetEnabled(target) {
+            let avail = shareTargetAvailability(target)
+            if avail != .notInstalled {
+                installedCount += 1
+                if avail == .ready {
+                    readyCount += 1
+                }
+            }
+        }
+        quickDropNavRow.setSummary(installedCount > 0 ? "已开启 · \(readyCount)/\(installedCount)" : "已开启")
     }
 
     private func makeGroupedShareTargetsModule(
@@ -1709,7 +1804,8 @@ public final class PopoverContentViewController: NSViewController {
         targets: [ShareTargetID],
         footnote: String?
     ) -> NSView {
-        let card = makeDynamicModule(cornerRadius: 20)
+        let card = makeModule(cornerRadius: 20)
+        quickDropDynamicModules.append(card)
         let inner = NSStackView()
         inner.orientation = .vertical
         inner.alignment = .leading
@@ -1876,7 +1972,7 @@ public final class PopoverContentViewController: NSViewController {
                 target: self,
                 action: #selector(handleOpenSharingSettingsClicked)
             )
-            dynamicGlassButtons.append(enableBtn)
+            quickDropDynamicGlassButtons.append(enableBtn)
             row.addArrangedSubview(enableBtn)
         } else if (availability == .appNotRunning || availability == .deviceNotConnected),
                   onOpenShareHostApp != nil {
@@ -1890,7 +1986,7 @@ public final class PopoverContentViewController: NSViewController {
                 target: self,
                 action: #selector(handleOpenShareHostAppClicked(_:))
             )
-            dynamicGlassButtons.append(openBtn)
+            quickDropDynamicGlassButtons.append(openBtn)
             openAppButtonToShareTarget[ObjectIdentifier(openBtn)] = target
             row.addArrangedSubview(openBtn)
         }
@@ -1902,6 +1998,7 @@ public final class PopoverContentViewController: NSViewController {
         toggle.target = self
         toggle.action = #selector(handleShareTargetSwitchChanged(_:))
         switchToShareTarget[ObjectIdentifier(toggle)] = target
+        shareTargetSwitchByID[target] = toggle
         row.addArrangedSubview(toggle)
 
         return row
@@ -1930,7 +2027,8 @@ public final class PopoverContentViewController: NSViewController {
     }
 
     private func makeDeviceCard(for snapshot: DeviceSnapshot) -> NSView {
-        let card = makeDynamicModule(cornerRadius: 22)
+        let card = makeModule(cornerRadius: 22)
+        dashboardDynamicModules.append(card)
 
         let stack = NSStackView()
         stack.orientation = .vertical
@@ -2008,7 +2106,8 @@ public final class PopoverContentViewController: NSViewController {
     }
 
     private func makeManagedDeviceRow(for snapshot: DeviceSnapshot) -> NSView {
-        let card = makeDynamicModule(cornerRadius: 18)
+        let card = makeModule(cornerRadius: 18)
+        devicesDynamicModules.append(card)
 
         let row = NSStackView()
         row.orientation = .horizontal
@@ -2051,7 +2150,7 @@ public final class PopoverContentViewController: NSViewController {
                 target: self,
                 action: #selector(handleRemoveDeviceClicked(_:))
             )
-            dynamicGlassButtons.append(removeBtn)
+            devicesDynamicGlassButtons.append(removeBtn)
             removeButtonToDeviceID[ObjectIdentifier(removeBtn)] = snapshot.descriptor.id
             row.addArrangedSubview(removeBtn)
         }
@@ -2066,6 +2165,7 @@ public final class PopoverContentViewController: NSViewController {
         toggle.target = self
         toggle.action = #selector(handleDeviceVisibilitySwitchChanged(_:))
         switchToDeviceID[ObjectIdentifier(toggle)] = snapshot.descriptor.id
+        deviceSwitchByID[snapshot.descriptor.id] = toggle
 
         row.addArrangedSubview(barLabel)
         row.addArrangedSubview(toggle)
@@ -2192,8 +2292,8 @@ public final class PopoverContentViewController: NSViewController {
 
     @objc private func handleLayoutRadioSelected(_ sender: NSButton) {
         guard let layout = layoutButtonToLayout[ObjectIdentifier(sender)] else { return }
+        // Update store directly without destroying radio buttons so native press animation stays intact
         store.layout = layout
-        reloadData()
     }
 
     @objc private func handleAppearanceModeChanged(_ sender: NSSegmentedControl) {
@@ -2232,7 +2332,8 @@ public final class PopoverContentViewController: NSViewController {
 
     @objc private func handleDeviceVisibilitySwitchChanged(_ sender: NSSwitch) {
         guard let id = switchToDeviceID[ObjectIdentifier(sender)] else { return }
-        setDeviceMenuBarVisibility(deviceID: id, visible: sender.state == .on)
+        // Update store directly WITHOUT rebuilding rows so NSSwitch's native macOS 27 sliding animation completes smoothly
+        store.setShowInMenuBar(sender.state == .on, for: id)
     }
 
     @objc private func handleRemoveDeviceClicked(_ sender: NSButton) {
@@ -2246,7 +2347,19 @@ public final class PopoverContentViewController: NSViewController {
         if !ok {
             loginSwitch.state = desired ? .off : .on
         }
-        reloadData()
+        let loginState = loginItemStatus()
+        let wasHidden = loginHintLabel.isHidden
+        if let hint = loginState.hint, !hint.isEmpty {
+            loginHintLabel.stringValue = hint
+            loginHintLabel.isHidden = false
+        } else {
+            loginHintLabel.isHidden = true
+        }
+        if wasHidden != loginHintLabel.isHidden {
+            view.layoutSubtreeIfNeeded()
+            lastReportedFittingHeight = fittingHeight()
+            onAnimatedSizeChanged?()
+        }
     }
 
     @objc private func handleLowBatterySwitchChanged() {
@@ -2258,14 +2371,24 @@ public final class PopoverContentViewController: NSViewController {
     }
 
     @objc private func handleQuickDropSwitchChanged() {
-        store.quickDropEnabled = (quickDropSwitch.state == .on)
-        reloadData()
+        let enabled = (quickDropSwitch.state == .on)
+        store.quickDropEnabled = enabled
+        quickDropActionRow.isHidden = !enabled || onPickFilesForQuickDrop == nil
+        let wasHidden = shareTargetsStack.isHidden
+        shareTargetsStack.isHidden = !enabled
+        updateQuickDropNavSummary()
+        if wasHidden != shareTargetsStack.isHidden {
+            view.layoutSubtreeIfNeeded()
+            lastReportedFittingHeight = fittingHeight()
+            onAnimatedSizeChanged?()
+        }
     }
 
     @objc private func handleShareTargetSwitchChanged(_ sender: NSSwitch) {
         guard let target = switchToShareTarget[ObjectIdentifier(sender)] else { return }
+        // Update store & summary in place so NSSwitch's native sliding animation is never interrupted
         store.setShareTargetEnabled(sender.state == .on, for: target)
-        reloadData()
+        updateQuickDropNavSummary()
     }
 
     @objc private func handleOpenSharingSettingsClicked() {

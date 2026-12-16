@@ -31,6 +31,9 @@ public final class FloatingPanelController {
     private var previousFrontmostApp: NSRunningApplication?
     private var globalClickMonitor: Any?
     private var localKeyMonitor: Any?
+    private var anchorWindowMoveObserver: NSObjectProtocol?
+    private var anchorWindowResizeObserver: NSObjectProtocol?
+    private var pendingAnchorRelayoutWorkItem: DispatchWorkItem?
 
     internal var vibrancyMaskImageForTesting: NSImage? {
         surfaceHost.classicMaskImageForTesting
@@ -124,7 +127,7 @@ public final class FloatingPanelController {
         }
 
         contentViewController.onPreferredSizeChanged = { [weak self] in
-            self?.updateFrameIfVisible(animated: false)
+            self?.updateFrameIfVisible(animated: true)
         }
         contentViewController.onAnimatedSizeChanged = { [weak self] in
             self?.updateFrameIfVisible(animated: true)
@@ -139,6 +142,7 @@ public final class FloatingPanelController {
 
     deinit {
         removeEventMonitors()
+        removeAnchorWindowObservers()
     }
 
     /// Updates surface mode and Liquid Glass transparency live in O(1) without rebuilding content views.
@@ -178,6 +182,7 @@ public final class FloatingPanelController {
         panel.makeKeyAndOrderFront(nil)
         contentController.setPopoverVisible(true)
         installEventMonitors()
+        installAnchorWindowObservers(for: button)
 
         // Compute exact pivot at top edge directly beneath the menu bar icon for Control Center spring bloom
         let anchorPivot: CGPoint
@@ -215,6 +220,7 @@ public final class FloatingPanelController {
 
     private func close(restoreFocus: Bool) {
         removeEventMonitors()
+        removeAnchorWindowObservers()
         AppleSpringMotion.clearBloomAnimations(
             on: surfaceHost.animationRootView,
             modules: contentController.dashboardBloomModules
@@ -239,9 +245,14 @@ public final class FloatingPanelController {
     private func updateFrameIfVisible(animated: Bool) {
         guard panel.isVisible, let button = anchorButton else { return }
         let targetFrame = computeFrame(relativeTo: button)
-        let deltaSize = max(abs(targetFrame.height - panel.frame.height), abs(targetFrame.width - panel.frame.width))
+        let deltaSize = max(
+            abs(targetFrame.height - panel.frame.height),
+            max(abs(targetFrame.width - panel.frame.width), abs(targetFrame.origin.x - panel.frame.origin.x))
+        )
 
-        guard animated, deltaSize > 0.5 else {
+        guard deltaSize > 0.5 else { return }
+
+        guard animated else {
             panel.setFrame(targetFrame, display: true)
             panel.invalidateShadow()
             return
@@ -250,7 +261,7 @@ public final class FloatingPanelController {
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let duration: TimeInterval = reduceMotion
             ? 0.11
-            : min(0.26, max(0.19, Double(deltaSize) / 600.0))
+            : min(0.26, max(0.20, Double(deltaSize) / 560.0))
 
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = duration
@@ -260,6 +271,54 @@ public final class FloatingPanelController {
         }, completionHandler: { [weak self] in
             self?.panel.invalidateShadow()
         })
+    }
+
+    /// Observes the status bar button window so when menu bar width changes (device toggle, layout switch,
+    /// or neighboring status items shifting), we coalesce NSStatusBar's multi-frame layout jitter and glide
+    /// the open panel smoothly to the settled anchor position with zero teleport or overshoot twitch.
+    private func installAnchorWindowObservers(for button: NSStatusBarButton) {
+        removeAnchorWindowObservers()
+        guard let buttonWindow = button.window else { return }
+        let center = NotificationCenter.default
+        anchorWindowMoveObserver = center.addObserver(
+            forName: NSWindow.didMoveNotification,
+            object: buttonWindow,
+            queue: .main
+        ) { [weak self] _ in
+            self?.scheduleAnimatedAnchorRelayout()
+        }
+        anchorWindowResizeObserver = center.addObserver(
+            forName: NSWindow.didResizeNotification,
+            object: buttonWindow,
+            queue: .main
+        ) { [weak self] _ in
+            self?.scheduleAnimatedAnchorRelayout()
+        }
+    }
+
+    private func scheduleAnimatedAnchorRelayout() {
+        pendingAnchorRelayoutWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.pendingAnchorRelayoutWorkItem = nil
+            self.updateFrameIfVisible(animated: true)
+        }
+        pendingAnchorRelayoutWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.045, execute: work)
+    }
+
+    private func removeAnchorWindowObservers() {
+        pendingAnchorRelayoutWorkItem?.cancel()
+        pendingAnchorRelayoutWorkItem = nil
+        let center = NotificationCenter.default
+        if let observer = anchorWindowMoveObserver {
+            center.removeObserver(observer)
+            anchorWindowMoveObserver = nil
+        }
+        if let observer = anchorWindowResizeObserver {
+            center.removeObserver(observer)
+            anchorWindowResizeObserver = nil
+        }
     }
 
     private func computeFrame(relativeTo button: NSStatusBarButton) -> NSRect {
