@@ -77,6 +77,64 @@ final class PopoverAndIntegrationsTests: XCTestCase {
         }
     }
 
+    func testSideBySideDeviceCardsHaveIdenticalSizeEvenWithDifferentRuntimeLineCounts() {
+        let store = makeIsolatedStore()
+        let base = Date(timeIntervalSince1970: 1_750_000_000)
+        // Give keyboard full multi-day drain history (2 runtime lines: 连续使用 + 实际待机)
+        // while mouse stays in 统计耗电中 (1 line).
+        store.applyPollResults(
+            [
+                DriverPollResult(descriptor: keyboard, reading: .online(level: 80)),
+                DriverPollResult(descriptor: mouse, reading: .online(level: 88)),
+            ],
+            attachedReceiverKeys: [keyboard.receiverKey, mouse.receiverKey],
+            at: base
+        )
+        store.applyPollResults(
+            [DriverPollResult(descriptor: keyboard, reading: .online(level: 78))],
+            attachedReceiverKeys: [keyboard.receiverKey, mouse.receiverKey],
+            at: base.addingTimeInterval(3600)
+        )
+        store.applyPollResults(
+            [DriverPollResult(descriptor: keyboard, reading: .online(level: 74))],
+            attachedReceiverKeys: [keyboard.receiverKey, mouse.receiverKey],
+            at: base.addingTimeInterval(25 * 3600)
+        )
+
+        let vc = PopoverContentViewController(
+            store: store,
+            onRefresh: {},
+            onToggleLoginItem: { _ in true },
+            loginItemStatus: { (false, nil) },
+            onQuit: {}
+        )
+        let panel = FloatingPanelController(contentViewController: vc)
+        panel.showForTesting()
+
+        func findDeviceCards(in view: NSView) -> [NSView] {
+            guard !view.isHidden else { return [] }
+            var found: [NSView] = []
+            if let module = view as? AdaptiveGlassModuleView {
+                let labels = collectLabels(in: module).joined(separator: "|")
+                if (labels.contains("Akko Air 01") && !labels.contains("Mi Mouse 4 Pro")) ||
+                    (labels.contains("Mi Mouse 4 Pro") && !labels.contains("Akko Air 01")) {
+                    found.append(module)
+                }
+            }
+            for child in view.subviews {
+                found.append(contentsOf: findDeviceCards(in: child))
+            }
+            return found
+        }
+
+        let cards = findDeviceCards(in: vc.view)
+        XCTAssertEqual(cards.count, 2)
+        XCTAssertEqual(cards[0].frame.size.width, cards[1].frame.size.width, accuracy: 0.5)
+        XCTAssertEqual(cards[0].frame.size.height, cards[1].frame.size.height, accuracy: 0.5)
+        XCTAssertEqual(cards[0].frame.origin.y, cards[1].frame.origin.y, accuracy: 0.5)
+        panel.close()
+    }
+
     func testMultiDeviceControlPageListsDevicesTogglesVisibilityAndRemovesDisconnected() {
         let store = makeIsolatedStore()
         store.applyPollResults(

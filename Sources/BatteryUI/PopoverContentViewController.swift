@@ -1443,11 +1443,12 @@ public final class PopoverContentViewController: NSViewController {
             return
         }
 
-        // Pair cards into balanced 2-column Control Center glass tiles
+        // Pair cards into balanced 2-column Control Center glass tiles with strictly matched heights
         var idx = 0
         while idx < devices.count {
             let row = NSStackView()
             row.orientation = .horizontal
+            row.alignment = .top
             row.distribution = .fillEqually
             row.spacing = 9
             row.translatesAutoresizingMaskIntoConstraints = false
@@ -1457,6 +1458,18 @@ public final class PopoverContentViewController: NSViewController {
             if idx + 1 < devices.count {
                 let rightCard = makeDeviceCard(for: devices[idx + 1])
                 row.addArrangedSubview(rightCard)
+                NSLayoutConstraint.activate([
+                    leftCard.heightAnchor.constraint(equalTo: rightCard.heightAnchor),
+                    leftCard.topAnchor.constraint(equalTo: row.topAnchor),
+                    leftCard.bottomAnchor.constraint(equalTo: row.bottomAnchor),
+                    rightCard.topAnchor.constraint(equalTo: row.topAnchor),
+                    rightCard.bottomAnchor.constraint(equalTo: row.bottomAnchor),
+                ])
+            } else {
+                NSLayoutConstraint.activate([
+                    leftCard.topAnchor.constraint(equalTo: row.topAnchor),
+                    leftCard.bottomAnchor.constraint(equalTo: row.bottomAnchor),
+                ])
             }
             cardsGridStack.addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: cardsGridStack.widthAnchor).isActive = true
