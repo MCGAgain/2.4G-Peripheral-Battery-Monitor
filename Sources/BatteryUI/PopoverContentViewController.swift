@@ -1042,7 +1042,7 @@ public final class PopoverContentViewController: NSViewController {
 
         let usageSub = NSTextField(labelWithString: "活跃时长")
         usageSub.font = .systemFont(ofSize: 9.5, weight: .regular)
-        usageSub.textColor = NSColor.labelColor.withAlphaComponent(0.60)
+        usageSub.textColor = .secondaryLabelColor
 
         usageHeader.addArrangedSubview(usageTitle)
         usageHeader.addArrangedSubview(usageSpacer)
@@ -2095,7 +2095,7 @@ public final class PopoverContentViewController: NSViewController {
             if let continuousText = estimate.compactContinuousLabel {
                 let continuousLabel = NSTextField(labelWithString: continuousText)
                 continuousLabel.font = .monospacedDigitSystemFont(ofSize: 9.5, weight: .regular)
-                continuousLabel.textColor = NSColor.labelColor.withAlphaComponent(0.64)
+                continuousLabel.textColor = .secondaryLabelColor
                 continuousLabel.lineBreakMode = .byTruncatingTail
                 continuousLabel.alignment = .center
                 runtimeStack.addArrangedSubview(continuousLabel)
@@ -2103,7 +2103,7 @@ public final class PopoverContentViewController: NSViewController {
             if let realWorldText = estimate.compactRealWorldLabel {
                 let realWorldLabel = NSTextField(labelWithString: realWorldText)
                 realWorldLabel.font = .monospacedDigitSystemFont(ofSize: 9.5, weight: .regular)
-                realWorldLabel.textColor = NSColor.labelColor.withAlphaComponent(0.64)
+                realWorldLabel.textColor = .secondaryLabelColor
                 realWorldLabel.lineBreakMode = .byTruncatingTail
                 realWorldLabel.alignment = .center
                 runtimeStack.addArrangedSubview(realWorldLabel)
@@ -2113,7 +2113,7 @@ public final class PopoverContentViewController: NSViewController {
         } else if snapshot.state == .online && !snapshot.isCharging {
             let learningLabel = NSTextField(labelWithString: "统计耗电中")
             learningLabel.font = .systemFont(ofSize: 9.5, weight: .regular)
-            learningLabel.textColor = NSColor.labelColor.withAlphaComponent(0.64)
+            learningLabel.textColor = .secondaryLabelColor
             learningLabel.alignment = .center
             stack.addArrangedSubview(learningLabel)
             card.toolTip = "\(snapshot.descriptor.transportLabel) · \(snapshot.descriptor.usbIdentifier)\n统计耗电中"

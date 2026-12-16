@@ -139,27 +139,19 @@ internal enum GlassOpticsTier {
         }
     }
 
-    var bevelWidth: CGFloat {
-        switch self {
-        case .card: return 2.8
-        case .capsule: return 2.2
-        case .pill: return 1.5
-        }
-    }
-
     var rimWidth: CGFloat {
         switch self {
-        case .card: return 1.05
-        case .capsule: return 0.95
-        case .pill: return 0.80
+        case .card: return 0.75
+        case .capsule: return 0.75
+        case .pill: return 0.65
         }
     }
 }
 
-/// Shared optical recipe for Apple Control Center `.regular` Liquid Glass modules.
-/// Always stays on `.regular` (`0`, soft gaussian background blur) with non-linear transparency
-/// modulation (`pow(1 - t, 1.35)`), specular gain coupling (`0.65 -> 1.05`), and full
-/// `Increase Contrast` & `Reduce Transparency` calibration.
+/// Shared optical recipe for Apple Control Center Liquid Glass modules.
+/// Uses `.clear` (`1`, high-transparency optical glass with gentle gaussian blur) across `0%–100%`
+/// with smooth non-linear tint modulation (`pow(1 - t, 1.5)`), subtle rim gain coupling (`0.70 -> 1.00`),
+/// and full `Increase Contrast` & `Reduce Transparency` calibration — zero mid-slider cliff.
 internal enum ControlCenterGlassStyle {
     static var supportsNativeLiquidGlass: Bool {
         if #available(macOS 26.0, *) {
@@ -179,7 +171,7 @@ internal enum ControlCenterGlassStyle {
         }
         let view = cls.init(frame: frame)
         view.setValue(NSNumber(value: Double(cornerRadius)), forKey: "cornerRadius")
-        view.setValue(NSNumber(value: 0), forKey: "style") // .regular (Control Center blurred glass)
+        view.setValue(NSNumber(value: 1), forKey: "style") // .clear (true Control Center translucency)
         if #available(macOS 27.0, *),
            view.responds(to: NSSelectorFromString("setEffectIsInteractive:")) {
             view.setValue(NSNumber(value: interactive), forKey: "effectIsInteractive")
@@ -187,27 +179,27 @@ internal enum ControlCenterGlassStyle {
         return view
     }
 
-    /// Computes non-linear tint veil alpha so 75% transparency stays crisp obsidian/porcelain
-    /// rather than muddy gray, while 0% increases contrast cleanly with zero cliff.
+    /// Computes non-linear tint veil alpha so 75%–100% stays crystal-clear like Apple Control Center
+    /// while sliding toward 0% smoothly darkens/frosts for high legibility with zero mid-slider cliff.
     static func tintAlpha(transparency: Double, isDark: Bool, increaseContrast: Bool) -> CGFloat {
         let t = min(1.0, max(0.0, transparency))
-        let frosted = pow(1.0 - t, 1.35)
-        let raw = CGFloat(frosted * (isDark ? 0.40 : 0.52))
+        let frosted = pow(1.0 - t, 1.5)
+        let raw = CGFloat(frosted * (isDark ? 0.44 : 0.50))
         if increaseContrast {
             return max(isDark ? 0.38 : 0.48, raw)
         }
         return raw
     }
 
-    /// Couples specular highlight brilliance smoothly to transparency (`0.65` at 0% -> `1.05` at 100%).
+    /// Couples specular rim brilliance gently to transparency (`0.70` at 0% -> `1.00` at 100%).
     static func specularGain(transparency: Double) -> CGFloat {
         let t = min(1.0, max(0.0, transparency))
-        return CGFloat(0.65 + 0.40 * t)
+        return CGFloat(0.70 + 0.30 * t)
     }
 
     static func configureGlass(_ glass: NSView, cornerRadius: CGFloat, transparency: Double) {
         glass.setValue(NSNumber(value: Double(cornerRadius)), forKey: "cornerRadius")
-        glass.setValue(NSNumber(value: 0), forKey: "style")
+        glass.setValue(NSNumber(value: 1), forKey: "style")
 
         let increaseContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
         glass.effectiveAppearance.performAsCurrentDrawingAppearance {
@@ -217,7 +209,7 @@ internal enum ControlCenterGlassStyle {
                 glass.setValue(nil, forKey: "tintColor")
             } else {
                 let tint = isDark
-                    ? NSColor(white: 0.10, alpha: alpha)
+                    ? NSColor(white: 0.08, alpha: alpha)
                     : NSColor(white: 0.98, alpha: alpha)
                 glass.setValue(tint, forKey: "tintColor")
             }
@@ -225,20 +217,15 @@ internal enum ControlCenterGlassStyle {
     }
 }
 
-/// Pure static Core Animation 4-layer optical stack replicating macOS 27 Control Center's luminous
-/// top-layer Liquid Glass sheen inside `AdaptiveGlassModuleView.bodyContainer.layer` (`zPosition = -1`):
-/// 1. Subtle `0.5pt` outer dark contact hairline framing the outermost `0.0..0.5pt` boundary.
-/// 2. Overhead skylight crown (top 14%) + whisper-soft bottom caustic bounce (bottom 12%), clear middle.
-/// 3. Soft inner refraction bevel (`1.5–2.8pt` `.continuous` squircle border mask at Retina `contentsScale`).
-/// 4. Crisp diagonal Fresnel specular rim (`0.80–1.05pt` `.continuous` squircle border mask inset `0.5pt`
-///    so the contact hairline frames it cleanly without dimming the luminous white rim!).
+/// Restrained, Retina-crisp 2-layer optical rim replicating macOS 27 Control Center's delicate
+/// vertical top-and-bottom glass edge sheen inside `AdaptiveGlassModuleView.bodyContainer.layer`:
+/// 1. Ultra-subtle `0.5pt` outer dark contact hairline framing the `0.0..0.5pt` boundary.
+/// 2. Single whisper-thin (`0.65–0.75pt`) vertical top-and-bottom `.continuous` squircle specular rim
+///    inset `0.5pt` inside the contact hairline — ZERO milky top wash, ZERO thick plastic bevel.
 ///
 /// Zero timers, zero repeating animations, zero idle GPU cost; moves 100% locked with the glass card & text.
 internal final class GlassSpecularOpticsLayer: CALayer {
     private let contactBorderLayer = CALayer()
-    private let crownLayer = CAGradientLayer()
-    private let innerBevelGradient = CAGradientLayer()
-    private let innerBevelMask = CALayer()
     private let outerRimGradient = CAGradientLayer()
     private let outerRimMask = CALayer()
 
@@ -263,28 +250,15 @@ internal final class GlassSpecularOpticsLayer: CALayer {
         zPosition = -1
         masksToBounds = false
 
-        // Contact hairline sits behind the specular rim so it frames the outer 0.5pt without dimming the rim!
         contactBorderLayer.backgroundColor = NSColor.clear.cgColor
         contactBorderLayer.cornerCurve = .continuous
         addSublayer(contactBorderLayer)
-
-        crownLayer.cornerCurve = .continuous
-        crownLayer.locations = [0.00, 0.14, 0.34, 0.86, 1.00]
-        addSublayer(crownLayer)
-
-        innerBevelMask.backgroundColor = NSColor.clear.cgColor
-        innerBevelMask.borderColor = NSColor.white.cgColor
-        innerBevelMask.cornerCurve = .continuous
-        innerBevelGradient.cornerCurve = .continuous
-        innerBevelGradient.locations = [0.00, 0.22, 0.50, 0.78, 1.00]
-        innerBevelGradient.mask = innerBevelMask
-        addSublayer(innerBevelGradient)
 
         outerRimMask.backgroundColor = NSColor.clear.cgColor
         outerRimMask.borderColor = NSColor.white.cgColor
         outerRimMask.cornerCurve = .continuous
         outerRimGradient.cornerCurve = .continuous
-        outerRimGradient.locations = [0.00, 0.22, 0.50, 0.78, 1.00]
+        outerRimGradient.locations = [0.00, 0.20, 0.50, 0.80, 1.00]
         outerRimGradient.mask = outerRimMask
         addSublayer(outerRimGradient)
     }
@@ -305,16 +279,12 @@ internal final class GlassSpecularOpticsLayer: CALayer {
         let effectiveScale = max(1.0, scale)
         let localBounds = CGRect(origin: .zero, size: rect.size)
 
-        // Geometry & mask dimensions always update immediately without implicit drift
         CATransaction.begin()
         CATransaction.setDisableActions(true)
 
         frame = rect
         contentsScale = effectiveScale
         contactBorderLayer.contentsScale = effectiveScale
-        crownLayer.contentsScale = effectiveScale
-        innerBevelGradient.contentsScale = effectiveScale
-        innerBevelMask.contentsScale = effectiveScale
         outerRimGradient.contentsScale = effectiveScale
         outerRimMask.contentsScale = effectiveScale
 
@@ -331,8 +301,6 @@ internal final class GlassSpecularOpticsLayer: CALayer {
         contactBorderLayer.cornerRadius = effectiveRadius
 
         if increaseContrast {
-            crownLayer.isHidden = true
-            innerBevelGradient.isHidden = true
             outerRimGradient.isHidden = true
             contactBorderLayer.borderWidth = 1.0
             contactBorderLayer.borderColor = (isDark
@@ -342,34 +310,16 @@ internal final class GlassSpecularOpticsLayer: CALayer {
             return
         }
 
-        crownLayer.isHidden = false
-        innerBevelGradient.isHidden = false
         outerRimGradient.isHidden = false
 
-        // Layer 1 (outer frame): 0.5pt dark contact hairline at 0.0..0.5pt
+        // Layer 1: Ultra-subtle 0.5pt outer dark contact hairline at 0.0..0.5pt
         contactBorderLayer.borderWidth = 0.5
-        let lightContactAlpha: CGFloat = transparency > 0.85 ? 0.14 : 0.10
+        let lightContactAlpha: CGFloat = transparency > 0.85 ? 0.11 : 0.08
         contactBorderLayer.borderColor = (isDark
-            ? NSColor.black.withAlphaComponent(0.24)
+            ? NSColor.black.withAlphaComponent(0.16)
             : NSColor.black.withAlphaComponent(lightContactAlpha)).cgColor
 
-        // Layer 2: Pure vertical top overhead skylight + symmetric bottom caustic bounce
-        crownLayer.frame = localBounds
-        crownLayer.cornerRadius = effectiveRadius
-        crownLayer.startPoint = CGPoint(x: 0.5, y: topY)
-        crownLayer.endPoint = CGPoint(x: 0.5, y: bottomY)
-
-        // Layer 3: Soft inner refraction bevel (pure vertical top-and-bottom lighting, inset 0.75pt)
-        let bevelInsetRect = localBounds.insetBy(dx: 0.75, dy: 0.75)
-        innerBevelGradient.frame = localBounds
-        innerBevelGradient.cornerRadius = effectiveRadius
-        innerBevelGradient.startPoint = CGPoint(x: 0.5, y: topY)
-        innerBevelGradient.endPoint = CGPoint(x: 0.5, y: bottomY)
-        innerBevelMask.frame = bevelInsetRect
-        innerBevelMask.cornerRadius = max(0, effectiveRadius - 0.75)
-        innerBevelMask.borderWidth = tier.bevelWidth
-
-        // Layer 4: Crisp vertical top-and-bottom Fresnel specular rim (inset 0.5pt inside contact hairline)
+        // Layer 2: Delicate pure-vertical top-and-bottom Fresnel specular hairline (inset 0.5pt)
         let rimInsetRect = localBounds.insetBy(dx: 0.5, dy: 0.5)
         outerRimGradient.frame = localBounds
         outerRimGradient.cornerRadius = effectiveRadius
@@ -381,12 +331,9 @@ internal final class GlassSpecularOpticsLayer: CALayer {
 
         CATransaction.commit()
 
-        // Apply luminance colors (smoothly animated on hover/press shimmer, instant on layout/drag)
         let baseGain = ControlCenterGlassStyle.specularGain(transparency: transparency) * tier.sizeScale
-        let hoverMultiplier: CGFloat = hovered ? 1.16 : 1.0
-        let crownMultiplier: CGFloat = pressed ? 1.25 : hoverMultiplier
-        let rimGain = baseGain * hoverMultiplier
-        let crownGain = baseGain * crownMultiplier
+        let interactionMultiplier: CGFloat = pressed ? 1.35 : (hovered ? 1.22 : 1.0)
+        let rimGain = baseGain * interactionMultiplier
 
         func whiteColors(_ alphas: [CGFloat], scale: CGFloat) -> [CGColor] {
             alphas.map { NSColor.white.withAlphaComponent(min(1.0, max(0.0, $0 * scale))).cgColor }
@@ -402,17 +349,9 @@ internal final class GlassSpecularOpticsLayer: CALayer {
             CATransaction.setDisableActions(true)
         }
 
-        crownLayer.colors = isDark
-            ? whiteColors([0.16, 0.045, 0.00, 0.00, 0.06], scale: crownGain)
-            : whiteColors([0.28, 0.08, 0.00, 0.00, 0.09], scale: crownGain)
-
-        innerBevelGradient.colors = isDark
-            ? whiteColors([0.24, 0.055, 0.015, 0.045, 0.18], scale: rimGain)
-            : whiteColors([0.44, 0.13, 0.035, 0.10, 0.32], scale: rimGain)
-
         outerRimGradient.colors = isDark
-            ? whiteColors([0.68, 0.18, 0.08, 0.16, 0.48], scale: rimGain)
-            : whiteColors([0.88, 0.30, 0.14, 0.28, 0.64], scale: rimGain)
+            ? whiteColors([0.28, 0.065, 0.025, 0.050, 0.18], scale: rimGain)
+            : whiteColors([0.52, 0.14, 0.06, 0.10, 0.34], scale: rimGain)
 
         CATransaction.commit()
     }
