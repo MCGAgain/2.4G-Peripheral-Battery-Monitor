@@ -299,6 +299,22 @@ private final class SettingsNavRowView: AdaptiveGlassModuleView {
     }
 }
 
+private final class PopoverRootView: NSView {
+    weak var contentBoundsView: NSView?
+    var onClickOutsideContent: (() -> Void)?
+
+    override func mouseDown(with event: NSEvent) {
+        if let contentBoundsView {
+            let pt = convert(event.locationInWindow, from: nil)
+            if !contentBoundsView.frame.contains(pt) {
+                onClickOutsideContent?()
+                return
+            }
+        }
+        super.mouseDown(with: event)
+    }
+}
+
 /// Apple macOS 27 Control Center inspired popover content:
 /// - In **Liquid Glass mode**: every card is its own floating `.regular` `NSGlassEffectView`
 ///   batched inside `NSGlassEffectContainerView` with transparent air gaps between modules.
@@ -331,6 +347,24 @@ public final class PopoverContentViewController: NSViewController {
     }
 
     public static let preferredWidth: CGFloat = 316
+    internal static let liquidGlassShadowGutter: CGFloat = 26
+    internal static let classicPadding: CGFloat = 12
+
+    private var isUsingModularGlassLayout: Bool {
+        currentAppearanceMode == .liquidGlass
+            && LiquidGlassSurfaceView.supportsNativeLiquidGlass
+            && !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+    }
+
+    public var transparentShadowInset: CGFloat {
+        isUsingModularGlassLayout ? Self.liquidGlassShadowGutter : 0
+    }
+
+    public var preferredPanelWidth: CGFloat {
+        isUsingModularGlassLayout
+            ? (296 + Self.liquidGlassShadowGutter * 2)
+            : Self.preferredWidth
+    }
 
     private let store: BatteryStore
     private let onRefresh: () -> Void
@@ -345,11 +379,18 @@ public final class PopoverContentViewController: NSViewController {
     public var onPreferredSizeChanged: (() -> Void)?
     public var onAnimatedSizeChanged: (() -> Void)?
     public var onPageTransition: ((PageTransitionDirection) -> Void)?
+    public var onBackdropClick: (() -> Void)?
 
     private var currentPage: Page = .dashboard
     private var currentAppearanceMode: AppearanceMode
     private var currentTransparency: Double
     private var glassButtonsEnabled: Bool
+
+    private var containerWidthConstraint: NSLayoutConstraint?
+    private var rootTopConstraint: NSLayoutConstraint?
+    private var rootBottomConstraint: NSLayoutConstraint?
+    private var rootLeadingConstraint: NSLayoutConstraint?
+    private var rootTrailingConstraint: NSLayoutConstraint?
 
     private let rootStack = NSStackView()
     private let headerRow = NSStackView()
@@ -632,8 +673,12 @@ public final class PopoverContentViewController: NSViewController {
     // MARK: - Lifecycle
 
     public override func loadView() {
-        let container = NSView(frame: NSRect(x: 0, y: 0, width: Self.preferredWidth, height: 260))
+        let container = PopoverRootView(frame: NSRect(x: 0, y: 0, width: preferredPanelWidth, height: 260))
         container.translatesAutoresizingMaskIntoConstraints = false
+        container.contentBoundsView = rootStack
+        container.onClickOutsideContent = { [weak self] in
+            self?.onBackdropClick?()
+        }
         self.view = container
 
         rootStack.orientation = .vertical
@@ -642,13 +687,18 @@ public final class PopoverContentViewController: NSViewController {
         rootStack.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(rootStack)
 
-        NSLayoutConstraint.activate([
-            container.widthAnchor.constraint(equalToConstant: Self.preferredWidth),
-            rootStack.topAnchor.constraint(equalTo: container.topAnchor, constant: 12),
-            rootStack.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -12),
-            rootStack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 12),
-            rootStack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
-        ])
+        let widthC = container.widthAnchor.constraint(equalToConstant: preferredPanelWidth)
+        let topC = rootStack.topAnchor.constraint(equalTo: container.topAnchor, constant: 12)
+        let bottomC = rootStack.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -12)
+        let leadingC = rootStack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 12)
+        let trailingC = rootStack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12)
+        containerWidthConstraint = widthC
+        rootTopConstraint = topC
+        rootBottomConstraint = bottomC
+        rootLeadingConstraint = leadingC
+        rootTrailingConstraint = trailingC
+
+        NSLayoutConstraint.activate([widthC, topC, bottomC, leadingC, trailingC])
 
         buildHeader()
 
@@ -778,11 +828,17 @@ public final class PopoverContentViewController: NSViewController {
             transparencySliderSection.isHidden = shouldHideSlider
         }
 
+        let prevWidth = containerWidthConstraint?.constant ?? preferredPanelWidth
+        let prevBottom = rootBottomConstraint?.constant ?? -12
+
         glassButtonsEnabled = (mode == .liquidGlass)
         applyAllAppearanceStyles()
 
-        if sliderVisibilityChanged {
-            if !shouldHideSlider && isPopoverVisible && !AppleSpringMotion.reduceMotion {
+        let geometryChanged = abs((containerWidthConstraint?.constant ?? prevWidth) - prevWidth) > 0.5
+            || abs((rootBottomConstraint?.constant ?? prevBottom) - prevBottom) > 0.5
+
+        if sliderVisibilityChanged || geometryChanged {
+            if sliderVisibilityChanged && !shouldHideSlider && isPopoverVisible && !AppleSpringMotion.reduceMotion {
                 transparencySliderSection.wantsLayer = true
                 if let layer = transparencySliderSection.layer {
                     let fade = CABasicAnimation(keyPath: "opacity")
@@ -1387,9 +1443,18 @@ public final class PopoverContentViewController: NSViewController {
     private func applyAllAppearanceStyles() {
         let mode = currentAppearanceMode
         let transparency = currentTransparency
-        let useModularGlass = (mode == .liquidGlass
-            && LiquidGlassSurfaceView.supportsNativeLiquidGlass
-            && !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency)
+        let useModularGlass = isUsingModularGlassLayout
+
+        // Provide generous 26pt transparent shadow-breathing gutter in modular Liquid Glass mode
+        // so NSGlassEffectView's natural ~24pt drop shadow feathers smoothly to alpha=0 with zero seam.
+        let sideInset: CGFloat = useModularGlass ? Self.liquidGlassShadowGutter : Self.classicPadding
+        let topInset: CGFloat = useModularGlass ? 10 : 13
+        let bottomInset: CGFloat = useModularGlass ? Self.liquidGlassShadowGutter : 12
+        containerWidthConstraint?.constant = preferredPanelWidth
+        rootLeadingConstraint?.constant = sideInset
+        rootTrailingConstraint?.constant = -sideInset
+        rootTopConstraint?.constant = topInset
+        rootBottomConstraint?.constant = -bottomInset
 
         dashboardFooterSeparator.isHidden = useModularGlass
 

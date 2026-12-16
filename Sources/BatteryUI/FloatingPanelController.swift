@@ -65,7 +65,7 @@ public final class FloatingPanelController {
     ) {
         self.contentController = contentViewController
 
-        let width = PopoverContentViewController.preferredWidth
+        let width = contentViewController.preferredPanelWidth
         let initialRect = NSRect(x: 0, y: 0, width: width, height: 260)
         self.panel = NonActivatingPanel(
             contentRect: initialRect,
@@ -131,6 +131,9 @@ public final class FloatingPanelController {
         }
         contentViewController.onPageTransition = { [weak self] direction in
             self?.handlePageTransition(direction: direction)
+        }
+        contentViewController.onBackdropClick = { [weak self] in
+            self?.close()
         }
     }
 
@@ -236,9 +239,9 @@ public final class FloatingPanelController {
     private func updateFrameIfVisible(animated: Bool) {
         guard panel.isVisible, let button = anchorButton else { return }
         let targetFrame = computeFrame(relativeTo: button)
-        let deltaHeight = abs(targetFrame.height - panel.frame.height)
+        let deltaSize = max(abs(targetFrame.height - panel.frame.height), abs(targetFrame.width - panel.frame.width))
 
-        guard animated, deltaHeight > 0.5 else {
+        guard animated, deltaSize > 0.5 else {
             panel.setFrame(targetFrame, display: true)
             panel.invalidateShadow()
             return
@@ -247,7 +250,7 @@ public final class FloatingPanelController {
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let duration: TimeInterval = reduceMotion
             ? 0.11
-            : min(0.26, max(0.19, Double(deltaHeight) / 600.0))
+            : min(0.26, max(0.19, Double(deltaSize) / 600.0))
 
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = duration
@@ -266,18 +269,22 @@ public final class FloatingPanelController {
             ?? NSScreen.screens.first?.visibleFrame
             ?? .zero
 
-        let width = PopoverContentViewController.preferredWidth
+        let width = contentController.preferredPanelWidth
         let fittingHeight = contentController.fittingHeight()
+        let shadowInset = contentController.transparentShadowInset
 
         let margin: CGFloat = 8
-        let maxAvailableHeight = max(240, floor(buttonFrameInScreen.minY - screenFrame.minY - margin - 5))
+        let topGap: CGFloat = shadowInset > 0 ? 0 : 5
+        let maxAvailableHeight = max(240, floor(buttonFrameInScreen.minY - screenFrame.minY + shadowInset - margin - topGap))
         let height = min(fittingHeight, maxAvailableHeight)
 
+        // Position so the visible card edges align cleanly with the menu bar icon & screen margin,
+        // letting the transparent shadow-breathing gutter bleed cleanly toward the edges.
         var originX = buttonFrameInScreen.midX - width / 2.0
-        originX = min(originX, screenFrame.maxX - width - margin)
-        originX = max(originX, screenFrame.minX + margin)
+        originX = min(originX, screenFrame.maxX - (width - shadowInset) - margin)
+        originX = max(originX, screenFrame.minX - shadowInset + margin)
 
-        let originY = max(screenFrame.minY + margin, buttonFrameInScreen.minY - height - 5)
+        let originY = max(screenFrame.minY - shadowInset + margin, buttonFrameInScreen.minY - height - topGap)
         return NSRect(x: round(originX), y: round(originY), width: width, height: height)
     }
 

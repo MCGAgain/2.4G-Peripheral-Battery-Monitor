@@ -421,6 +421,10 @@ public final class DropPanelController {
     private let panel: NonActivatingPanel
     private let surfaceHost: PanelSurfaceHost
     private let dropGlassModule: AdaptiveGlassModuleView
+    private var moduleTopConstraint: NSLayoutConstraint?
+    private var moduleBottomConstraint: NSLayoutConstraint?
+    private var moduleLeadingConstraint: NSLayoutConstraint?
+    private var moduleTrailingConstraint: NSLayoutConstraint?
     private let containerView: DropPanelContainerView
     private let headerIcon = NSImageView()
     private let headerTitleLabel = NSTextField(labelWithString: "拖放至目标发送")
@@ -460,7 +464,18 @@ public final class DropPanelController {
     internal var visibleNativeTargetIDsForTesting: [ShareTargetID] { visibleNativeTargetIDs }
     internal var visibleExperimentalTargetIDsForTesting: [ShareTargetID] { visibleExperimentalTargetIDs }
     internal var isExperimentalSectionVisibleForTesting: Bool { !experimentalCardsStack.isHidden }
-    internal var panelSizeForTesting: NSSize { panel.frame.size }
+    internal var panelSizeForTesting: NSSize {
+        let inset = dropShadowGutter
+        let topInset: CGFloat = inset > 0 ? 8 : 0
+        return NSSize(
+            width: panel.frame.size.width - inset * 2,
+            height: panel.frame.size.height - inset - topInset
+        )
+    }
+
+    private var dropShadowGutter: CGFloat {
+        (surfaceHost.isUsingNativeLiquidGlassForTesting) ? 24 : 0
+    }
     internal var vibrancyMaskImageForTesting: NSImage? { surfaceHost.classicMaskImageForTesting }
     internal var isUsingNativeLiquidGlassForTesting: Bool { surfaceHost.isUsingNativeLiquidGlassForTesting }
     internal var panelContentViewIsSurfaceForTesting: Bool { surfaceHost.panelContentViewIsSurfaceForTesting }
@@ -516,12 +531,15 @@ public final class DropPanelController {
         )
         self.dropGlassModule = module
         surface.contentContainer.addSubview(module)
-        NSLayoutConstraint.activate([
-            module.topAnchor.constraint(equalTo: surface.contentContainer.topAnchor),
-            module.bottomAnchor.constraint(equalTo: surface.contentContainer.bottomAnchor),
-            module.leadingAnchor.constraint(equalTo: surface.contentContainer.leadingAnchor),
-            module.trailingAnchor.constraint(equalTo: surface.contentContainer.trailingAnchor),
-        ])
+        let topC = module.topAnchor.constraint(equalTo: surface.contentContainer.topAnchor)
+        let bottomC = module.bottomAnchor.constraint(equalTo: surface.contentContainer.bottomAnchor)
+        let leadingC = module.leadingAnchor.constraint(equalTo: surface.contentContainer.leadingAnchor)
+        let trailingC = module.trailingAnchor.constraint(equalTo: surface.contentContainer.trailingAnchor)
+        moduleTopConstraint = topC
+        moduleBottomConstraint = bottomC
+        moduleLeadingConstraint = leadingC
+        moduleTrailingConstraint = trailingC
+        NSLayoutConstraint.activate([topC, bottomC, leadingC, trailingC])
 
         let dragEnvelope = DropPanelContainerView(frame: initialRect)
         dragEnvelope.translatesAutoresizingMaskIntoConstraints = false
@@ -536,6 +554,7 @@ public final class DropPanelController {
             dragEnvelope.trailingAnchor.constraint(equalTo: module.bodyContainer.trailingAnchor),
         ])
 
+        updateDropModuleShadowInsets()
         buildUI()
         wireCallbacks()
     }
@@ -544,6 +563,15 @@ public final class DropPanelController {
     public func setAppearance(mode: AppearanceMode, transparency: Double) {
         surfaceHost.update(mode: mode, transparency: transparency)
         dropGlassModule.setAppearance(mode: mode, transparency: transparency)
+        updateDropModuleShadowInsets()
+    }
+
+    private func updateDropModuleShadowInsets() {
+        let gutter = dropShadowGutter
+        moduleLeadingConstraint?.constant = gutter
+        moduleTrailingConstraint?.constant = -gutter
+        moduleTopConstraint?.constant = gutter > 0 ? 8 : 0
+        moduleBottomConstraint?.constant = -gutter
     }
 
     deinit {
@@ -961,9 +989,13 @@ public final class DropPanelController {
             }
         }
 
-        let size = panelSize()
-        let width = size.width
-        let height = size.height
+        updateDropModuleShadowInsets()
+        let contentSize = panelSize()
+        let gutter = dropShadowGutter
+        let topGutter: CGFloat = gutter > 0 ? 8 : 0
+        let width = contentSize.width + gutter * 2
+        let height = contentSize.height + gutter + topGutter
+        let size = NSSize(width: width, height: height)
         var targetFrame: NSRect?
 
         if let button, let buttonWindow = button.window {
@@ -973,9 +1005,10 @@ public final class DropPanelController {
                 ?? .zero
             let margin: CGFloat = 8
             var originX = buttonFrameInScreen.midX - width / 2.0
-            originX = min(originX, screenFrame.maxX - width - margin)
-            originX = max(originX, screenFrame.minX + margin)
-            let originY = max(screenFrame.minY + margin, buttonFrameInScreen.minY - height - 6)
+            originX = min(originX, screenFrame.maxX - (width - gutter) - margin)
+            originX = max(originX, screenFrame.minX - gutter + margin)
+            let topGap: CGFloat = gutter > 0 ? 0 : 6
+            let originY = max(screenFrame.minY - gutter + margin, buttonFrameInScreen.minY - height - topGap)
             let finalFrame = NSRect(x: round(originX), y: round(originY), width: width, height: height)
             targetFrame = finalFrame
             panel.setFrame(finalFrame, display: true)
