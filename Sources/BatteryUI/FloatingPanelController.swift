@@ -1,57 +1,6 @@
 import AppKit
+import BatteryCore
 import QuartzCore
-
-internal final class BorderedVibrancyView: NSVisualEffectView {
-    static let cornerRadius: CGFloat = 16
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        material = .popover
-        blendingMode = .behindWindow
-        state = .active
-        maskImage = Self.makeRoundedMaskImage(cornerRadius: Self.cornerRadius)
-        wantsLayer = true
-        layer?.cornerRadius = Self.cornerRadius
-        layer?.masksToBounds = true
-        layer?.borderWidth = 0.5
-        updateBorderColor()
-    }
-
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        updateBorderColor()
-    }
-
-    private func updateBorderColor() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.borderColor = NSColor.separatorColor.cgColor
-        }
-    }
-
-    /// 9-slice stretchable rounded mask so macOS WindowServer clips both the `CABackdropLayer`
-    /// frosted glass and the panel's drop shadow cleanly with zero square corner artifacts.
-    static func makeRoundedMaskImage(cornerRadius: CGFloat) -> NSImage {
-        let edge = cornerRadius * 2 + 2
-        let size = NSSize(width: edge, height: edge)
-        let image = NSImage(size: size, flipped: false) { rect in
-            NSColor.black.setFill()
-            NSBezierPath(roundedRect: rect, xRadius: cornerRadius, yRadius: cornerRadius).fill()
-            return true
-        }
-        image.capInsets = NSEdgeInsets(
-            top: cornerRadius,
-            left: cornerRadius,
-            bottom: cornerRadius,
-            right: cornerRadius
-        )
-        image.resizingMode = .stretch
-        return image
-    }
-}
 
 private final class FlippedClipView: NSClipView {
     override var isFlipped: Bool { true }
@@ -69,13 +18,13 @@ internal final class NonActivatingPanel: NSPanel {
 }
 
 /// Manages a native Apple-style borderless floating popover anchored cleanly beneath the menu bar item.
-/// Supports both Apple's native Liquid Glass (`NSGlassEffectView` on macOS 26+) and classic frosted
-/// vibrancy (`NSVisualEffectView`), with smooth origin-aware entrance and zero idle GPU overhead.
+/// Mounts the active surface (`NSGlassEffectView` or `BorderedVibrancyView`) directly as `panel.contentView`
+/// for pixel-accurate rounded shadows, synchronized Control Center page height morphing, and zero idle GPU.
 public final class FloatingPanelController {
     internal let activatesOnOpenForEscHandling = true
 
     private let panel: NonActivatingPanel
-    private let glassSurface: LiquidGlassSurfaceView
+    private let surfaceHost: PanelSurfaceHost
     private let scrollView: NSScrollView
     private let contentController: PopoverContentViewController
     private var anchorButton: NSStatusBarButton?
@@ -84,11 +33,15 @@ public final class FloatingPanelController {
     private var localKeyMonitor: Any?
 
     internal var vibrancyMaskImageForTesting: NSImage? {
-        glassSurface.classicMaskImageForTesting
+        surfaceHost.classicMaskImageForTesting
     }
 
     internal var isUsingNativeLiquidGlassForTesting: Bool {
-        glassSurface.isUsingNativeLiquidGlassForTesting
+        surfaceHost.isUsingNativeLiquidGlassForTesting
+    }
+
+    internal var panelContentViewIsSurfaceForTesting: Bool {
+        surfaceHost.panelContentViewIsSurfaceForTesting
     }
 
     public var isShown: Bool {
@@ -97,7 +50,8 @@ public final class FloatingPanelController {
 
     public init(
         contentViewController: PopoverContentViewController,
-        initialGlassIntensity: Double = 0.65
+        initialAppearanceMode: AppearanceMode = .liquidGlass,
+        initialGlassTransparency: Double = 0.75
     ) {
         self.contentController = contentViewController
 
@@ -117,19 +71,13 @@ public final class FloatingPanelController {
         panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
 
-        let rootContainer = NSView(frame: initialRect)
-        rootContainer.wantsLayer = true
-        rootContainer.layer?.backgroundColor = NSColor.clear.cgColor
-        rootContainer.autoresizingMask = [.width, .height]
-
-        let surface = LiquidGlassSurfaceView(
-            frame: initialRect,
-            initialIntensity: initialGlassIntensity,
+        self.surfaceHost = PanelSurfaceHost(
+            panel: panel,
+            initialSize: initialRect.size,
+            initialMode: initialAppearanceMode,
+            initialTransparency: initialGlassTransparency,
             interactiveGlass: false
         )
-        surface.autoresizingMask = [.width, .height]
-        self.glassSurface = surface
-        rootContainer.addSubview(surface)
 
         let scroll = NSScrollView(frame: initialRect)
         scroll.translatesAutoresizingMaskIntoConstraints = false
@@ -143,7 +91,7 @@ public final class FloatingPanelController {
         clipView.drawsBackground = false
         scroll.contentView = clipView
         self.scrollView = scroll
-        surface.contentContainer.addSubview(scroll)
+        surfaceHost.contentContainer.addSubview(scroll)
 
         contentViewController.loadView()
         let contentView = contentViewController.view
@@ -151,23 +99,25 @@ public final class FloatingPanelController {
         scroll.documentView = contentView
 
         NSLayoutConstraint.activate([
-            scroll.topAnchor.constraint(equalTo: surface.contentContainer.topAnchor),
-            scroll.bottomAnchor.constraint(equalTo: surface.contentContainer.bottomAnchor),
-            scroll.leadingAnchor.constraint(equalTo: surface.contentContainer.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: surface.contentContainer.trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: surfaceHost.contentContainer.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: surfaceHost.contentContainer.bottomAnchor),
+            scroll.leadingAnchor.constraint(equalTo: surfaceHost.contentContainer.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: surfaceHost.contentContainer.trailingAnchor),
             contentView.topAnchor.constraint(equalTo: clipView.topAnchor),
             contentView.leadingAnchor.constraint(equalTo: clipView.leadingAnchor),
             contentView.trailingAnchor.constraint(equalTo: clipView.trailingAnchor),
             contentView.widthAnchor.constraint(equalTo: scroll.widthAnchor),
         ])
 
-        panel.contentView = rootContainer
         panel.onCancel = { [weak self] in
             self?.handleCancelOperation()
         }
 
         contentViewController.onPreferredSizeChanged = { [weak self] in
             self?.updateFrameIfVisible(animated: false)
+        }
+        contentViewController.onAnimatedSizeChanged = { [weak self] in
+            self?.updateFrameIfVisible(animated: true)
         }
         contentViewController.onPageTransition = { [weak self] direction in
             self?.handlePageTransition(direction: direction)
@@ -178,11 +128,10 @@ public final class FloatingPanelController {
         removeEventMonitors()
     }
 
-    /// Updates Liquid Glass intensity live in O(1) without rebuilding any content views.
-    public func setLiquidGlassIntensity(_ intensity: Double) {
-        glassSurface.intensity = intensity
-        contentController.setLiquidGlassIntensity(intensity)
-        panel.invalidateShadow()
+    /// Updates surface mode and Liquid Glass transparency live in O(1) without rebuilding content views.
+    public func setAppearance(mode: AppearanceMode, transparency: Double) {
+        surfaceHost.update(mode: mode, transparency: transparency)
+        contentController.setAppearance(mode: mode, transparency: transparency)
     }
 
     public func toggle(relativeTo button: NSStatusBarButton) {
@@ -229,7 +178,7 @@ public final class FloatingPanelController {
         contentController.setPopoverVisible(true)
         installEventMonitors()
 
-        // Emil Kowalski / Apple strong ease-out origin-aware entrance (180ms, zero overshoot)
+        // Apple strong ease-out origin-aware entrance (180ms, zero overshoot)
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = reduceMotion ? 0.10 : 0.18
             ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)

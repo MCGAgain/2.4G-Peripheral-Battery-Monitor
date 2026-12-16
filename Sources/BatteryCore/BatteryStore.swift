@@ -82,7 +82,9 @@ public final class BatteryStore {
         static let quickDropEnabled = "batterymonitor.quickDropEnabled"
         static let enabledShareTargets = "batterymonitor.enabledShareTargets"
         static let configuredShareTargets = "batterymonitor.configuredShareTargets"
-        static let liquidGlassIntensity = "batterymonitor.liquidGlassIntensity"
+        static let appearanceMode = "batterymonitor.appearanceMode"
+        static let liquidGlassTransparency = "batterymonitor.liquidGlassTransparency"
+        static let legacyLiquidGlassIntensity = "batterymonitor.liquidGlassIntensity"
     }
 
     private let lock = NSLock()
@@ -99,10 +101,11 @@ public final class BatteryStore {
     private var _syncToMacOSBatteryWidget: Bool
     private var _quickDropEnabled: Bool
     private var _enabledShareTargets: Set<ShareTargetID>
-    private var _liquidGlassIntensity: Double
+    private var _appearanceMode: AppearanceMode
+    private var _liquidGlassTransparency: Double
 
     public var onChange: (() -> Void)?
-    public var onAppearanceChange: ((Double) -> Void)?
+    public var onAppearanceChange: ((AppearanceMode, Double) -> Void)?
     public var onAlert: ((LowBatteryAlert) -> Void)?
     public var onBatteryReplaced: ((BatteryReplacedEvent) -> Void)?
 
@@ -172,10 +175,23 @@ public final class BatteryStore {
             self._enabledShareTargets = Set(ShareTargetID.allCases)
         }
 
-        if defaults.object(forKey: Keys.liquidGlassIntensity) != nil {
-            self._liquidGlassIntensity = min(1.0, max(0.0, defaults.double(forKey: Keys.liquidGlassIntensity)))
+        if let rawMode = defaults.string(forKey: Keys.appearanceMode),
+           let parsedMode = AppearanceMode(rawValue: rawMode) {
+            self._appearanceMode = parsedMode
+        } else if defaults.object(forKey: Keys.legacyLiquidGlassIntensity) != nil {
+            let legacy = defaults.double(forKey: Keys.legacyLiquidGlassIntensity)
+            self._appearanceMode = (legacy <= 0.005) ? .classicFrosted : .liquidGlass
         } else {
-            self._liquidGlassIntensity = 0.65
+            self._appearanceMode = .liquidGlass
+        }
+
+        if defaults.object(forKey: Keys.liquidGlassTransparency) != nil {
+            self._liquidGlassTransparency = min(1.0, max(0.0, defaults.double(forKey: Keys.liquidGlassTransparency)))
+        } else if defaults.object(forKey: Keys.legacyLiquidGlassIntensity) != nil {
+            let legacy = defaults.double(forKey: Keys.legacyLiquidGlassIntensity)
+            self._liquidGlassTransparency = legacy > 0.005 ? min(1.0, max(0.0, legacy)) : 0.75
+        } else {
+            self._liquidGlassTransparency = 0.75
         }
 
         loadCachedDevices(now: now)
@@ -265,27 +281,54 @@ public final class BatteryStore {
         }
     }
 
-    /// Liquid Glass surface intensity (`0.0` classic frosted -> `1.0` crystal-clear Liquid Glass).
-    /// Emits `onAppearanceChange` (NOT `onChange`) so live slider dragging updates surfaces at 60/120fps
-    /// with zero popover hierarchy rebuilds or HID/widget churn.
-    public var liquidGlassIntensity: Double {
+    /// Surface visual mode: `.classicFrosted` (pure NSVisualEffectView) or `.liquidGlass` (pure NSGlassEffectView).
+    /// Emits `onAppearanceChange` (NOT `onChange`) so mode switches never trigger HID or widget churn.
+    public var appearanceMode: AppearanceMode {
         get {
             lock.lock()
             defer { lock.unlock() }
-            return _liquidGlassIntensity
+            return _appearanceMode
+        }
+        set {
+            let changed: Bool
+            let transparency: Double
+            lock.lock()
+            changed = (_appearanceMode != newValue)
+            _appearanceMode = newValue
+            transparency = _liquidGlassTransparency
+            if changed {
+                defaults.set(newValue.rawValue, forKey: Keys.appearanceMode)
+            }
+            lock.unlock()
+            if changed {
+                onAppearanceChange?(newValue, transparency)
+            }
+        }
+    }
+
+    /// Continuous Liquid Glass transparency (`0.0` higher-contrast tinted glass -> `1.0` pure maximum translucency)
+    /// while staying continuously on Apple's `.regular` blurred Liquid Glass with zero threshold cliff.
+    /// Emits `onAppearanceChange` (NOT `onChange`) for zero-churn 120fps live slider dragging.
+    public var liquidGlassTransparency: Double {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _liquidGlassTransparency
         }
         set {
             let clamped = min(1.0, max(0.0, newValue))
             let changed: Bool
+            let mode: AppearanceMode
             lock.lock()
-            changed = abs(_liquidGlassIntensity - clamped) > 0.0005
-            _liquidGlassIntensity = clamped
+            changed = abs(_liquidGlassTransparency - clamped) > 0.0005
+            _liquidGlassTransparency = clamped
+            mode = _appearanceMode
             if changed {
-                defaults.set(clamped, forKey: Keys.liquidGlassIntensity)
+                defaults.set(clamped, forKey: Keys.liquidGlassTransparency)
             }
             lock.unlock()
             if changed {
-                onAppearanceChange?(clamped)
+                onAppearanceChange?(mode, clamped)
             }
         }
     }

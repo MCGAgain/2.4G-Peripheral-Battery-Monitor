@@ -16,7 +16,10 @@ echo "==> 1. Running unit test suite..."
 swift test
 
 echo "==> 2. Building release arm64 binary..."
-swift build -c release --arch arm64
+SDK_VERSION="$(xcrun --show-sdk-version)"
+echo "    Linking with minos=13.0, sdk=${SDK_VERSION} (enables native macOS 26+ Liquid Glass controls)"
+swift build -c release --arch arm64 \
+    -Xlinker -platform_version -Xlinker macos -Xlinker 13.0 -Xlinker "${SDK_VERSION}"
 BIN_PATH="$(swift build -c release --arch arm64 --show-bin-path)/${APP_NAME}"
 if [[ ! -x "$BIN_PATH" ]]; then
     echo "Error: release binary not found at $BIN_PATH" >&2

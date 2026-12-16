@@ -301,19 +301,19 @@ final class PopoverAndIntegrationsTests: XCTestCase {
         XCTAssertFalse(gauges[0].isChargingPulseActiveForTesting, "Charging pulse must tear down immediately on popover close for 0% idle GPU")
     }
 
-    func testLiquidGlassSliderPersistsUpdatesLiveWithoutStoreChurnAndTogglesClassicVsNative() {
+    func testLiquidGlassModeAndTransparencyPersistWithoutChurnAndMountSurfaceDirectly() {
         let suite = "test.glass.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defaults.removePersistentDomain(forName: suite)
         defer { defaults.removePersistentDomain(forName: suite) }
 
         let store = BatteryStore(defaults: defaults)
-        XCTAssertEqual(store.liquidGlassIntensity, 0.65, accuracy: 0.001)
+        XCTAssertEqual(store.appearanceMode, .liquidGlass)
+        XCTAssertEqual(store.liquidGlassTransparency, 0.75, accuracy: 0.001)
 
         var onChangeCalls = 0
-        var appearanceValues: [Double] = []
+        var appearanceEvents: [(AppearanceMode, Double)] = []
         store.onChange = { onChangeCalls += 1 }
-        store.onAppearanceChange = { appearanceValues.append($0) }
 
         let vc = PopoverContentViewController(
             store: store,
@@ -324,41 +324,63 @@ final class PopoverAndIntegrationsTests: XCTestCase {
         )
         let panel = FloatingPanelController(
             contentViewController: vc,
-            initialGlassIntensity: store.liquidGlassIntensity
+            initialAppearanceMode: store.appearanceMode,
+            initialGlassTransparency: store.liquidGlassTransparency
         )
-        store.onAppearanceChange = { value in
-            appearanceValues.append(value)
-            panel.setLiquidGlassIntensity(value)
+        store.onAppearanceChange = { mode, transparency in
+            appearanceEvents.append((mode, transparency))
+            panel.setAppearance(mode: mode, transparency: transparency)
         }
 
         panel.showForTesting()
+        XCTAssertTrue(
+            panel.panelContentViewIsSurfaceForTesting,
+            "Active surface must be mounted directly as panel.contentView to guarantee zero 90-degree shadow corners"
+        )
+
         vc.showSettings()
         vc.showAppearanceSettings()
         vc.reloadData()
 
         let appearanceLabels = collectLabels(in: vc.view).joined(separator: " | ")
         XCTAssertTrue(appearanceLabels.contains("外观"))
-        XCTAssertTrue(appearanceLabels.contains("经典磨砂"))
+        XCTAssertTrue(appearanceLabels.contains("玻璃透明度"))
+        XCTAssertTrue(appearanceLabels.contains("更清晰"))
+        XCTAssertTrue(appearanceLabels.contains("更通透"))
         XCTAssertTrue(appearanceLabels.contains("菜单栏样式"))
-        XCTAssertLessThan(vc.fittingHeight(), 340, "Appearance subpage should stay compact so wallpaper remains visible behind glass")
+        XCTAssertTrue(vc.isTransparencySliderVisibleForTesting)
+        XCTAssertLessThan(vc.fittingHeight(), 380, "Appearance subpage should stay compact so wallpaper remains visible behind glass")
 
         let expectNativeGlass = LiquidGlassSurfaceView.supportsNativeLiquidGlass
             && !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
         if expectNativeGlass {
-            XCTAssertTrue(panel.isUsingNativeLiquidGlassForTesting, "macOS 26+ with intensity 0.65 must activate native NSGlassEffectView")
-            XCTAssertTrue(vc.isHeaderUsingNativeGlassButtonsForTesting, "macOS 26+ with intensity 0.65 must use native .glass header buttons")
-            XCTAssertTrue(vc.isQuitButtonUsingNativeGlassForTesting, "macOS 26+ with intensity 0.65 must use native .glass capsule buttons")
+            XCTAssertTrue(panel.isUsingNativeLiquidGlassForTesting, "Liquid Glass mode on macOS 26+ must activate native NSGlassEffectView")
+            XCTAssertTrue(vc.isHeaderUsingNativeGlassButtonsForTesting, "Liquid Glass mode must use native .glass header buttons")
+            XCTAssertTrue(vc.isQuitButtonUsingNativeGlassForTesting, "Liquid Glass mode must use native .glass capsule buttons")
         }
 
-        // Slide to 0.0 -> switches cleanly to classic NSVisualEffectView & classic borderless buttons with zero onChange rebuild churn
+        // Slide transparency continuously down to 0.0 -> MUST stay on pure Liquid Glass (no abrupt jump to classic vibrancy!)
         vc.setGlassSliderForTesting(0.0)
-        XCTAssertEqual(onChangeCalls, 0, "Dragging Liquid Glass slider must NOT emit store.onChange view-rebuild churn")
-        XCTAssertEqual(appearanceValues.last ?? -1, 0.0, accuracy: 0.001)
-        XCTAssertFalse(panel.isUsingNativeLiquidGlassForTesting, "0% intensity must switch cleanly back to classic frosted vibrancy")
-        XCTAssertFalse(vc.isHeaderUsingNativeGlassButtonsForTesting, "0% intensity must revert buttons cleanly to classic borderless style")
+        XCTAssertEqual(onChangeCalls, 0, "Dragging Liquid Glass transparency must NOT emit store.onChange view-rebuild churn")
+        XCTAssertEqual(appearanceEvents.last?.0, .liquidGlass)
+        XCTAssertEqual(appearanceEvents.last?.1 ?? -1, 0.0, accuracy: 0.001)
+        if expectNativeGlass {
+            XCTAssertTrue(panel.isUsingNativeLiquidGlassForTesting, "0% transparency in Liquid Glass mode must remain pure Liquid Glass with zero sudden cliff")
+        }
+        XCTAssertTrue(panel.panelContentViewIsSurfaceForTesting)
+
+        // Switch explicitly to Classic Frosted mode -> hides transparency slider, mounts BorderedVibrancyView directly as panel.contentView
+        vc.setAppearanceModeForTesting(.classicFrosted)
+        XCTAssertEqual(onChangeCalls, 0)
+        XCTAssertFalse(vc.isTransparencySliderVisibleForTesting, "Classic Frosted mode must hide Liquid Glass transparency slider")
+        XCTAssertFalse(panel.isUsingNativeLiquidGlassForTesting, "Classic Frosted mode must switch cleanly to BorderedVibrancyView")
+        XCTAssertTrue(panel.panelContentViewIsSurfaceForTesting, "BorderedVibrancyView must be mounted directly as panel.contentView so maskImage clips window shadow")
+        XCTAssertFalse(vc.isHeaderUsingNativeGlassButtonsForTesting, "Classic Frosted mode must revert buttons to classic style")
         XCTAssertFalse(vc.isQuitButtonUsingNativeGlassForTesting)
 
-        // Slide to 0.90 -> smooth clear Liquid Glass & native glass buttons re-enabled & persists cleanly
+        // Switch back to Liquid Glass mode and set transparency to 0.90 -> persists cleanly across store reload
+        vc.setAppearanceModeForTesting(.liquidGlass)
+        XCTAssertTrue(vc.isTransparencySliderVisibleForTesting)
         vc.setGlassSliderForTesting(0.90)
         XCTAssertEqual(onChangeCalls, 0)
         if expectNativeGlass {
@@ -366,9 +388,20 @@ final class PopoverAndIntegrationsTests: XCTestCase {
             XCTAssertTrue(vc.isHeaderUsingNativeGlassButtonsForTesting)
             XCTAssertTrue(vc.isQuitButtonUsingNativeGlassForTesting)
         }
+        XCTAssertTrue(panel.panelContentViewIsSurfaceForTesting)
 
         let reloaded = BatteryStore(defaults: defaults)
-        XCTAssertEqual(reloaded.liquidGlassIntensity, 0.90, accuracy: 0.001)
+        XCTAssertEqual(reloaded.appearanceMode, .liquidGlass)
+        XCTAssertEqual(reloaded.liquidGlassTransparency, 0.90, accuracy: 0.001)
+
+        // Verify legacy v1.4.0 intensity preference migrates cleanly
+        let legacySuite = "test.glass.legacy.\(UUID().uuidString)"
+        let legacyDefaults = UserDefaults(suiteName: legacySuite)!
+        legacyDefaults.removePersistentDomain(forName: legacySuite)
+        defer { legacyDefaults.removePersistentDomain(forName: legacySuite) }
+        legacyDefaults.set(0.0, forKey: "batterymonitor.liquidGlassIntensity")
+        let migratedClassic = BatteryStore(defaults: legacyDefaults)
+        XCTAssertEqual(migratedClassic.appearanceMode, .classicFrosted)
 
         panel.close()
     }
@@ -467,19 +500,27 @@ final class PopoverAndIntegrationsTests: XCTestCase {
             )
             let panel = FloatingPanelController(
                 contentViewController: vc,
-                initialGlassIntensity: store.liquidGlassIntensity
+                initialAppearanceMode: store.appearanceMode,
+                initialGlassTransparency: store.liquidGlassTransparency
             )
             weakPanel = panel
             weakVC = vc
 
             panel.showForTesting()
-            // Rapidly navigate across all 5 Control Center pages and sweep Liquid Glass slider
+            // Rapidly navigate across all 5 Control Center pages, flip modes, and sweep transparency
             vc.showSettings()
             vc.showDevicesSettings()
             vc.navigateBack()
             vc.showAppearanceSettings()
-            for value in [0.0, 0.25, 0.45, 0.70, 1.0, 0.0, 0.65, 0.0, 0.85] {
-                panel.setLiquidGlassIntensity(value)
+            for (mode, val) in [
+                (AppearanceMode.classicFrosted, 0.0),
+                (.liquidGlass, 0.25),
+                (.liquidGlass, 0.50),
+                (.liquidGlass, 1.0),
+                (.classicFrosted, 0.75),
+                (.liquidGlass, 0.85),
+            ] {
+                panel.setAppearance(mode: mode, transparency: val)
             }
             vc.navigateBack()
             vc.showQuickDropSettings()

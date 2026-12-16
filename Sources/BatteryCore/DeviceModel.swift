@@ -154,6 +154,18 @@ public struct DeviceSnapshot: Equatable, Sendable {
     }
 }
 
+public enum AppearanceMode: String, Codable, CaseIterable, Equatable, Sendable {
+    case classicFrosted = "classic_frosted"
+    case liquidGlass = "liquid_glass"
+
+    public var displayTitle: String {
+        switch self {
+        case .classicFrosted: return "经典磨砂"
+        case .liquidGlass: return "液态玻璃"
+        }
+    }
+}
+
 public enum MenuBarLayout: String, Codable, CaseIterable, Sendable {
     case ringWithIconAndPercent
     case compactStacked

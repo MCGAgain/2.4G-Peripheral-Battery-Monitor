@@ -6,7 +6,8 @@ private final class SubtleCardView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        layer?.cornerRadius = 11
+        layer?.cornerRadius = 12
+        layer?.cornerCurve = .continuous
         layer?.masksToBounds = true
         layer?.borderWidth = 0.5
         translatesAutoresizingMaskIntoConstraints = false
@@ -395,6 +396,7 @@ public final class PopoverContentViewController: NSViewController {
     private let onOpenShareHostApp: ((ShareTargetID) -> Void)?
 
     public var onPreferredSizeChanged: (() -> Void)?
+    public var onAnimatedSizeChanged: (() -> Void)?
     public var onPageTransition: ((PageTransitionDirection) -> Void)?
 
     private var currentPage: Page = .dashboard
@@ -405,8 +407,8 @@ public final class PopoverContentViewController: NSViewController {
     private lazy var backButton = GlassActionButton(
         symbolName: "chevron.left",
         accessibilityDescription: "返回",
-        diameter: 26,
-        pointSize: 11,
+        diameter: 28,
+        pointSize: 12,
         weight: .semibold,
         glassEnabled: glassButtonsEnabled,
         target: self,
@@ -415,8 +417,8 @@ public final class PopoverContentViewController: NSViewController {
     private lazy var refreshButton = GlassActionButton(
         symbolName: "arrow.clockwise",
         accessibilityDescription: "刷新",
-        diameter: 26,
-        pointSize: 11.5,
+        diameter: 28,
+        pointSize: 12,
         weight: .medium,
         glassEnabled: glassButtonsEnabled,
         target: self,
@@ -425,8 +427,8 @@ public final class PopoverContentViewController: NSViewController {
     private lazy var settingsButton = GlassActionButton(
         symbolName: "gearshape",
         accessibilityDescription: "设置",
-        diameter: 26,
-        pointSize: 12,
+        diameter: 28,
+        pointSize: 12.5,
         weight: .medium,
         glassEnabled: glassButtonsEnabled,
         target: self,
@@ -491,9 +493,11 @@ public final class PopoverContentViewController: NSViewController {
 
     // Page 4: Subpage — Menu Bar & Appearance
     private let appearanceSettingsContainer = NSStackView()
+    private let appearanceModeControl = NSSegmentedControl()
+    private let transparencySliderSection = NSStackView()
     private let layoutStack = NSStackView()
     private let glassSlider = NSSlider()
-    private let glassValueLabel = NSTextField(labelWithString: "65%")
+    private let glassValueLabel = NSTextField(labelWithString: "75%")
 
     // Page 5: Subpage — Quick Drop
     private let quickDropSettingsContainer = NSStackView()
@@ -527,7 +531,7 @@ public final class PopoverContentViewController: NSViewController {
         onOpenShareHostApp: ((ShareTargetID) -> Void)? = nil
     ) {
         self.store = store
-        self.glassButtonsEnabled = store.liquidGlassIntensity > 0.005
+        self.glassButtonsEnabled = (store.appearanceMode == .liquidGlass)
         self.onRefresh = onRefresh
         self.onToggleLoginItem = onToggleLoginItem
         self.loginItemStatus = loginItemStatus
@@ -561,9 +565,18 @@ public final class PopoverContentViewController: NSViewController {
         onPickFilesForQuickDrop?()
     }
 
+    internal func setAppearanceModeForTesting(_ mode: AppearanceMode) {
+        appearanceModeControl.selectedSegment = (mode == .classicFrosted) ? 0 : 1
+        handleAppearanceModeChanged(appearanceModeControl)
+    }
+
     internal func setGlassSliderForTesting(_ value: Double) {
         glassSlider.doubleValue = value
         handleGlassSliderChanged(glassSlider)
+    }
+
+    internal var isTransparencySliderVisibleForTesting: Bool {
+        !transparencySliderSection.isHidden
     }
 
     // MARK: - Lifecycle
@@ -680,13 +693,24 @@ public final class PopoverContentViewController: NSViewController {
 
     // MARK: - Live Appearance & Data API
 
-    /// Updates native `.glass` button styling live in O(1) without rebuilding views during slider drag.
-    public func setLiquidGlassIntensity(_ intensity: Double) {
-        let clamped = min(1.0, max(0.0, intensity))
+    /// Updates native `.glass` button styling & appearance labels live in O(1) without rebuilding views.
+    public func setAppearance(mode: AppearanceMode, transparency: Double) {
+        let clamped = min(1.0, max(0.0, transparency))
+        let targetSegment = (mode == .classicFrosted) ? 0 : 1
+        if appearanceModeControl.segmentCount == 2 && appearanceModeControl.selectedSegment != targetSegment {
+            appearanceModeControl.selectedSegment = targetSegment
+        }
         updateGlassValueLabel(for: clamped)
-        appearanceNavRow.setSummary(formatAppearanceSummary(intensity: clamped))
+        appearanceNavRow.setSummary(formatAppearanceSummary(mode: mode, transparency: clamped))
 
-        let shouldUseGlass = clamped > 0.005
+        let shouldHideSlider = (mode != .liquidGlass)
+        if transparencySliderSection.isHidden != shouldHideSlider {
+            transparencySliderSection.isHidden = shouldHideSlider
+            view.layoutSubtreeIfNeeded()
+            onAnimatedSizeChanged?()
+        }
+
+        let shouldUseGlass = (mode == .liquidGlass)
         if glassButtonsEnabled != shouldUseGlass {
             glassButtonsEnabled = shouldUseGlass
             applyGlassButtonStyles()
@@ -778,7 +802,7 @@ public final class PopoverContentViewController: NSViewController {
         rootStack.addArrangedSubview(headerRow)
         NSLayoutConstraint.activate([
             headerRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
-            headerRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 26),
+            headerRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 28),
         ])
     }
 
@@ -923,7 +947,7 @@ public final class PopoverContentViewController: NSViewController {
         generalStack.spacing = 7
         generalStack.translatesAutoresizingMaskIntoConstraints = false
 
-        loginSwitch.controlSize = .mini
+        loginSwitch.controlSize = .small
         loginSwitch.target = self
         loginSwitch.action = #selector(handleLoginSwitchChanged)
         let loginRow = makeCardSwitchRow(label: "登录时启动", toggle: loginSwitch)
@@ -934,12 +958,12 @@ public final class PopoverContentViewController: NSViewController {
         loginHintLabel.maximumNumberOfLines = 2
         loginHintLabel.isHidden = true
 
-        lowBatterySwitch.controlSize = .mini
+        lowBatterySwitch.controlSize = .small
         lowBatterySwitch.target = self
         lowBatterySwitch.action = #selector(handleLowBatterySwitchChanged)
         let lowBatteryRow = makeCardSwitchRow(label: "低电量提醒 (20% / 10% / 5%)", toggle: lowBatterySwitch)
 
-        widgetSyncSwitch.controlSize = .mini
+        widgetSyncSwitch.controlSize = .small
         widgetSyncSwitch.target = self
         widgetSyncSwitch.action = #selector(handleWidgetSyncSwitchChanged)
         let widgetSyncRow = makeCardSwitchRow(label: "同步到 macOS 电池小组件", toggle: widgetSyncSwitch)
@@ -1076,7 +1100,7 @@ public final class PopoverContentViewController: NSViewController {
         quickDropSettingsContainer.translatesAutoresizingMaskIntoConstraints = false
 
         let masterCard = SubtleCardView()
-        quickDropSwitch.controlSize = .mini
+        quickDropSwitch.controlSize = .small
         quickDropSwitch.target = self
         quickDropSwitch.action = #selector(handleQuickDropSwitchChanged)
         let masterRow = makeCardSwitchRow(label: "菜单栏拖拽与快传", toggle: quickDropSwitch)
@@ -1110,16 +1134,38 @@ public final class PopoverContentViewController: NSViewController {
         let stack = NSStackView()
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 6
+        stack.spacing = 8
         stack.translatesAutoresizingMaskIntoConstraints = false
+
+        // 1. Clean 2-mode native macOS 26/27 segmented control: Classic Frosted vs Pure Liquid Glass
+        appearanceModeControl.segmentCount = 2
+        appearanceModeControl.trackingMode = .selectOne
+        appearanceModeControl.segmentDistribution = .fillEqually
+        appearanceModeControl.controlSize = .regular
+        appearanceModeControl.setLabel("经典磨砂", forSegment: 0)
+        appearanceModeControl.setLabel(
+            LiquidGlassSurfaceView.supportsNativeLiquidGlass ? "液态玻璃" : "通透磨砂",
+            forSegment: 1
+        )
+        appearanceModeControl.selectedSegment = (store.appearanceMode == .classicFrosted) ? 0 : 1
+        appearanceModeControl.target = self
+        appearanceModeControl.action = #selector(handleAppearanceModeChanged(_:))
+        appearanceModeControl.translatesAutoresizingMaskIntoConstraints = false
+
+        // 2. Smooth Liquid Glass transparency slider (visible ONLY in Liquid Glass mode, zero cliff)
+        transparencySliderSection.orientation = .vertical
+        transparencySliderSection.alignment = .leading
+        transparencySliderSection.spacing = 6
+        transparencySliderSection.translatesAutoresizingMaskIntoConstraints = false
+
+        let divider = makeInlineDivider()
 
         let topRow = NSStackView()
         topRow.orientation = .horizontal
         topRow.alignment = .centerY
         topRow.translatesAutoresizingMaskIntoConstraints = false
 
-        let titleText = LiquidGlassSurfaceView.supportsNativeLiquidGlass ? "液态玻璃" : "磨砂通透度"
-        let label = NSTextField(labelWithString: titleText)
+        let label = NSTextField(labelWithString: "玻璃透明度")
         label.font = .systemFont(ofSize: 11.5, weight: .medium)
         label.textColor = .labelColor
 
@@ -1134,11 +1180,12 @@ public final class PopoverContentViewController: NSViewController {
         topRow.addArrangedSubview(spacer)
         topRow.addArrangedSubview(glassValueLabel)
 
+        // Regular controlSize unlocks macOS 26/27's full Liquid Glass morphing pill slider thumb
         glassSlider.minValue = 0.0
         glassSlider.maxValue = 1.0
-        glassSlider.doubleValue = store.liquidGlassIntensity
+        glassSlider.doubleValue = store.liquidGlassTransparency
         glassSlider.isContinuous = true
-        glassSlider.controlSize = .small
+        glassSlider.controlSize = .regular
         glassSlider.target = self
         glassSlider.action = #selector(handleGlassSliderChanged(_:))
         glassSlider.translatesAutoresizingMaskIntoConstraints = false
@@ -1148,14 +1195,14 @@ public final class PopoverContentViewController: NSViewController {
         scaleRow.alignment = .centerY
         scaleRow.translatesAutoresizingMaskIntoConstraints = false
 
-        let leftHint = NSTextField(labelWithString: "经典磨砂")
+        let leftHint = NSTextField(labelWithString: "更清晰")
         leftHint.font = .systemFont(ofSize: 9.5, weight: .regular)
         leftHint.textColor = .tertiaryLabelColor
 
         let scaleSpacer = NSView()
         scaleSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        let rightHint = NSTextField(labelWithString: LiquidGlassSurfaceView.supportsNativeLiquidGlass ? "通透液态" : "通透玻璃")
+        let rightHint = NSTextField(labelWithString: "更通透")
         rightHint.font = .systemFont(ofSize: 9.5, weight: .regular)
         rightHint.textColor = .tertiaryLabelColor
 
@@ -1163,35 +1210,45 @@ public final class PopoverContentViewController: NSViewController {
         scaleRow.addArrangedSubview(scaleSpacer)
         scaleRow.addArrangedSubview(rightHint)
 
-        stack.addArrangedSubview(topRow)
-        stack.addArrangedSubview(glassSlider)
-        stack.addArrangedSubview(scaleRow)
+        transparencySliderSection.addArrangedSubview(divider)
+        transparencySliderSection.addArrangedSubview(topRow)
+        transparencySliderSection.addArrangedSubview(glassSlider)
+        transparencySliderSection.addArrangedSubview(scaleRow)
+        transparencySliderSection.isHidden = (store.appearanceMode != .liquidGlass)
+
+        stack.addArrangedSubview(appearanceModeControl)
+        stack.addArrangedSubview(transparencySliderSection)
 
         card.addSubview(stack)
         NSLayoutConstraint.activate([
             stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 9),
-            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -8),
+            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -9),
             stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
             stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
-            topRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            glassSlider.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            scaleRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            appearanceModeControl.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            transparencySliderSection.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            divider.widthAnchor.constraint(equalTo: transparencySliderSection.widthAnchor),
+            topRow.widthAnchor.constraint(equalTo: transparencySliderSection.widthAnchor),
+            glassSlider.widthAnchor.constraint(equalTo: transparencySliderSection.widthAnchor),
+            scaleRow.widthAnchor.constraint(equalTo: transparencySliderSection.widthAnchor),
         ])
-        updateGlassValueLabel(for: store.liquidGlassIntensity)
+        updateGlassValueLabel(for: store.liquidGlassTransparency)
         return card
     }
 
-    private func updateGlassValueLabel(for intensity: Double) {
-        let pct = Int(round(min(1.0, max(0.0, intensity)) * 100))
-        glassValueLabel.stringValue = pct == 0 ? "经典磨砂" : "\(pct)%"
+    private func updateGlassValueLabel(for transparency: Double) {
+        let pct = Int(round(min(1.0, max(0.0, transparency)) * 100))
+        glassValueLabel.stringValue = "\(pct)%"
     }
 
-    private func formatAppearanceSummary(intensity: Double) -> String {
-        let pct = Int(round(min(1.0, max(0.0, intensity)) * 100))
-        if pct == 0 {
+    private func formatAppearanceSummary(mode: AppearanceMode, transparency: Double) -> String {
+        switch mode {
+        case .classicFrosted:
             return "经典磨砂"
+        case .liquidGlass:
+            let pct = Int(round(min(1.0, max(0.0, transparency)) * 100))
+            return LiquidGlassSurfaceView.supportsNativeLiquidGlass ? "液态玻璃 · \(pct)%" : "通透 · \(pct)%"
         }
-        return LiquidGlassSurfaceView.supportsNativeLiquidGlass ? "液态玻璃 \(pct)%" : "通透 \(pct)%"
     }
 
     private func applyGlassButtonStyles() {
@@ -1305,7 +1362,7 @@ public final class PopoverContentViewController: NSViewController {
 
         // Settings Root live summaries
         devicesNavRow.setSummary(devices.isEmpty ? "无设备" : "\(devices.count) 台设备")
-        appearanceNavRow.setSummary(formatAppearanceSummary(intensity: store.liquidGlassIntensity))
+        appearanceNavRow.setSummary(formatAppearanceSummary(mode: store.appearanceMode, transparency: store.liquidGlassTransparency))
         if !store.quickDropEnabled {
             quickDropNavRow.setSummary("已关闭")
         } else {
@@ -1362,8 +1419,10 @@ public final class PopoverContentViewController: NSViewController {
             layoutStack.addArrangedSubview(btn)
         }
 
-        glassSlider.doubleValue = store.liquidGlassIntensity
-        updateGlassValueLabel(for: store.liquidGlassIntensity)
+        appearanceModeControl.selectedSegment = (store.appearanceMode == .classicFrosted) ? 0 : 1
+        transparencySliderSection.isHidden = (store.appearanceMode != .liquidGlass)
+        glassSlider.doubleValue = store.liquidGlassTransparency
+        updateGlassValueLabel(for: store.liquidGlassTransparency)
 
         // General switches on Settings Root
         let loginState = loginItemStatus()
@@ -1866,11 +1925,17 @@ public final class PopoverContentViewController: NSViewController {
         reloadData()
     }
 
+    @objc private func handleAppearanceModeChanged(_ sender: NSSegmentedControl) {
+        let mode: AppearanceMode = (sender.selectedSegment == 0) ? .classicFrosted : .liquidGlass
+        store.appearanceMode = mode
+        setAppearance(mode: mode, transparency: store.liquidGlassTransparency)
+    }
+
     @objc private func handleGlassSliderChanged(_ sender: NSSlider) {
         let value = min(1.0, max(0.0, sender.doubleValue))
         // Live 1:1 update without calling reloadData() -> silky smooth 120fps drag preview
-        setLiquidGlassIntensity(value)
-        store.liquidGlassIntensity = value
+        store.liquidGlassTransparency = value
+        setAppearance(mode: store.appearanceMode, transparency: value)
     }
 
     @objc private func handleDeviceVisibilitySwitchChanged(_ sender: NSSwitch) {

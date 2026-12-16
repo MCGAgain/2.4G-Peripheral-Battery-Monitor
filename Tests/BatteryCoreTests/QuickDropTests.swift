@@ -532,6 +532,7 @@ final class QuickDropTests: XCTestCase {
         XCTAssertFalse(controller.isExperimentalSectionVisibleForTesting)
         XCTAssertEqual(controller.panelSizeForTesting.height, 152)
         XCTAssertNotNil(controller.vibrancyMaskImageForTesting, "DropPanel must use 9-slice rounded vibrancy mask")
+        XCTAssertTrue(controller.panelContentViewIsSurfaceForTesting, "DropPanel must mount active surface directly as panel.contentView for clean rounded shadows")
 
         // Shortcut '4' -> Honor Connect
         XCTAssertTrue(controller.handleShortcutKeyForTesting("4"))

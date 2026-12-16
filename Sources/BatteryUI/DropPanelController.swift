@@ -419,7 +419,7 @@ public final class DropPanelController {
     public var onSessionStateChanged: ((QuickDropSessionState, StatusItemMorphView.ExitStyle?) -> Void)?
 
     private let panel: NonActivatingPanel
-    private let glassSurface: LiquidGlassSurfaceView
+    private let surfaceHost: PanelSurfaceHost
     private let containerView: DropPanelContainerView
     private let headerIcon = NSImageView()
     private let headerTitleLabel = NSTextField(labelWithString: "拖放至目标发送")
@@ -460,8 +460,9 @@ public final class DropPanelController {
     internal var visibleExperimentalTargetIDsForTesting: [ShareTargetID] { visibleExperimentalTargetIDs }
     internal var isExperimentalSectionVisibleForTesting: Bool { !experimentalCardsStack.isHidden }
     internal var panelSizeForTesting: NSSize { panel.frame.size }
-    internal var vibrancyMaskImageForTesting: NSImage? { glassSurface.classicMaskImageForTesting }
-    internal var isUsingNativeLiquidGlassForTesting: Bool { glassSurface.isUsingNativeLiquidGlassForTesting }
+    internal var vibrancyMaskImageForTesting: NSImage? { surfaceHost.classicMaskImageForTesting }
+    internal var isUsingNativeLiquidGlassForTesting: Bool { surfaceHost.isUsingNativeLiquidGlassForTesting }
+    internal var panelContentViewIsSurfaceForTesting: Bool { surfaceHost.panelContentViewIsSurfaceForTesting }
 
     internal func handlePanelDragEnteredForTesting() {
         handlePanelDragEntered()
@@ -495,31 +496,29 @@ public final class DropPanelController {
         panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
 
-        let rootContainer = DropPanelContainerView(frame: initialRect)
-        rootContainer.wantsLayer = true
-        rootContainer.layer?.backgroundColor = NSColor.clear.cgColor
-        rootContainer.autoresizingMask = [.width, .height]
-        self.containerView = rootContainer
-
-        let surface = LiquidGlassSurfaceView(
-            frame: initialRect,
-            initialIntensity: store.liquidGlassIntensity,
+        let surface = PanelSurfaceHost(
+            panel: panel,
+            initialSize: initialRect.size,
+            initialMode: store.appearanceMode,
+            initialTransparency: store.liquidGlassTransparency,
             interactiveGlass: true
         )
-        surface.autoresizingMask = [.width, .height]
-        self.glassSurface = surface
-        rootContainer.addSubview(surface)
+        self.surfaceHost = surface
 
-        panel.contentView = rootContainer
+        let dragEnvelope = DropPanelContainerView(frame: initialRect)
+        dragEnvelope.wantsLayer = true
+        dragEnvelope.layer?.backgroundColor = NSColor.clear.cgColor
+        dragEnvelope.autoresizingMask = [.width, .height]
+        self.containerView = dragEnvelope
+        surface.contentContainer.addSubview(dragEnvelope)
 
         buildUI()
         wireCallbacks()
     }
 
-    /// Updates Liquid Glass intensity live in O(1) to stay visually unified with the main panel.
-    public func setLiquidGlassIntensity(_ intensity: Double) {
-        glassSurface.intensity = intensity
-        panel.invalidateShadow()
+    /// Updates surface mode and Liquid Glass transparency live in O(1) to stay unified with the main panel.
+    public func setAppearance(mode: AppearanceMode, transparency: Double) {
+        surfaceHost.update(mode: mode, transparency: transparency)
     }
 
     deinit {
@@ -688,13 +687,13 @@ public final class DropPanelController {
         rootStack.alignment = .leading
         rootStack.spacing = 8
         rootStack.translatesAutoresizingMaskIntoConstraints = false
-        glassSurface.contentContainer.addSubview(rootStack)
+        containerView.addSubview(rootStack)
 
         NSLayoutConstraint.activate([
-            rootStack.topAnchor.constraint(equalTo: glassSurface.contentContainer.topAnchor, constant: 12),
-            rootStack.bottomAnchor.constraint(equalTo: glassSurface.contentContainer.bottomAnchor, constant: -10),
-            rootStack.leadingAnchor.constraint(equalTo: glassSurface.contentContainer.leadingAnchor, constant: 12),
-            rootStack.trailingAnchor.constraint(equalTo: glassSurface.contentContainer.trailingAnchor, constant: -12),
+            rootStack.topAnchor.constraint(equalTo: containerView.topAnchor, constant: 12),
+            rootStack.bottomAnchor.constraint(equalTo: containerView.bottomAnchor, constant: -10),
+            rootStack.leadingAnchor.constraint(equalTo: containerView.leadingAnchor, constant: 12),
+            rootStack.trailingAnchor.constraint(equalTo: containerView.trailingAnchor, constant: -12),
         ])
 
         // Header Row

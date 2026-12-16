@@ -88,13 +88,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         popoverContent = contentVC
         panelController = FloatingPanelController(
             contentViewController: contentVC,
-            initialGlassIntensity: store.liquidGlassIntensity
+            initialAppearanceMode: store.appearanceMode,
+            initialGlassTransparency: store.liquidGlassTransparency
         )
 
-        store.onAppearanceChange = { [weak self] intensity in
-            DispatchQueue.main.async {
-                self?.panelController?.setLiquidGlassIntensity(intensity)
-                self?.dropPanelController?.setLiquidGlassIntensity(intensity)
+        store.onAppearanceChange = { [weak self] mode, transparency in
+            let apply = {
+                self?.panelController?.setAppearance(mode: mode, transparency: transparency)
+                self?.dropPanelController?.setAppearance(mode: mode, transparency: transparency)
+            }
+            if Thread.isMainThread {
+                apply()
+            } else {
+                DispatchQueue.main.async(execute: apply)
             }
         }
 

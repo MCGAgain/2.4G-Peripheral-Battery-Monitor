@@ -232,8 +232,8 @@ internal final class GlassActionButton: NSButton {
     init(
         symbolName: String,
         accessibilityDescription: String,
-        diameter: CGFloat = 26,
-        pointSize: CGFloat = 11.5,
+        diameter: CGFloat = 28,
+        pointSize: CGFloat = 12,
         weight: NSFont.Weight = .medium,
         glassEnabled: Bool = true,
         target: AnyObject?,
@@ -321,9 +321,9 @@ internal final class GlassActionButton: NSButton {
         let squishScale: CGFloat
         switch shape {
         case .circle:
-            squishScale = 0.89
+            squishScale = 0.91
         case .capsule:
-            squishScale = 0.94
+            squishScale = 0.95
         }
 
         AppleSpringMotion.animateSquish(view: self, scale: squishScale)
