@@ -449,11 +449,14 @@ public final class DropPanelController {
     private var hoverWatchdogTimer: Timer?
     private var globalClickMonitor: Any?
     private var localKeyMonitor: Any?
+    private var isClosing: Bool = false
+    private var animationGeneration: UInt64 = 0
+    private var lastAnchorPivot: CGPoint = CGPoint(x: 156, y: 152)
 
     private let isDragButtonHeld: () -> Bool
 
     public var isShown: Bool {
-        panel.isVisible
+        panel.isVisible && !isClosing
     }
 
     // MARK: - Testing Hooks
@@ -575,6 +578,7 @@ public final class DropPanelController {
     }
 
     deinit {
+        animationGeneration &+= 1
         teardownActiveResources()
         pendingFileURLs.removeAll()
         panel.onCancel = nil
@@ -978,8 +982,11 @@ public final class DropPanelController {
     }
 
     private func presentPanel(relativeTo button: NSStatusBarButton?, activateForKeys: Bool) {
-        let wasVisible = panel.isVisible
+        animationGeneration &+= 1
+        let wasVisible = panel.isVisible && !isClosing
+        isClosing = false
         if !wasVisible {
+            AppleSpringMotion.clearBloomAnimations(on: surfaceHost.animationRootView)
             onWillOpen?()
             let frontmost = NSWorkspace.shared.frontmostApplication
             if frontmost?.processIdentifier != ProcessInfo.processInfo.processIdentifier {
@@ -1036,6 +1043,7 @@ public final class DropPanelController {
             } else {
                 anchorPivot = CGPoint(x: size.width / 2.0, y: size.height)
             }
+            lastAnchorPivot = anchorPivot
             AppleSpringMotion.animateControlCenterBloom(
                 view: surfaceHost.animationRootView,
                 pivot: anchorPivot
@@ -1047,7 +1055,6 @@ public final class DropPanelController {
 
     private func closeInternal(restoreFocus: Bool) {
         teardownActiveResources()
-        AppleSpringMotion.clearBloomAnimations(on: surfaceHost.animationRootView)
         pendingFileURLs.removeAll()
         state = .idle
         isDraggingInsidePanel = false
@@ -1056,14 +1063,49 @@ public final class DropPanelController {
             card.resetHighlight()
         }
 
-        if panel.isVisible {
-            panel.orderOut(nil)
-        }
-
         let appToRestore = previousFrontmostApp
         previousFrontmostApp = nil
-        if restoreFocus, let appToRestore, !appToRestore.isTerminated {
-            appToRestore.activate(options: [])
+
+        guard panel.isVisible, !isClosing else {
+            if restoreFocus, let appToRestore, !appToRestore.isTerminated {
+                appToRestore.activate(options: [])
+            }
+            return
+        }
+
+        // Animate smoothly back into the menu bar anchor when opened from a real status bar button
+        guard let button = anchorButton else {
+            AppleSpringMotion.clearBloomAnimations(on: surfaceHost.animationRootView)
+            panel.orderOut(nil)
+            if restoreFocus, let appToRestore, !appToRestore.isTerminated {
+                appToRestore.activate(options: [])
+            }
+            return
+        }
+
+        isClosing = true
+        animationGeneration &+= 1
+        let gen = animationGeneration
+
+        let pivot: CGPoint
+        if let buttonWindow = button.window {
+            let buttonScreen = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
+            let localX = min(panel.frame.width - 24, max(24, buttonScreen.midX - panel.frame.minX))
+            pivot = CGPoint(x: localX, y: panel.frame.height)
+        } else {
+            pivot = CGPoint(x: lastAnchorPivot.x, y: panel.frame.height)
+        }
+        lastAnchorPivot = pivot
+
+        let rootView = surfaceHost.animationRootView
+        AppleSpringMotion.animateControlCenterCollapse(view: rootView, pivot: pivot) { [weak self] in
+            guard let self, self.animationGeneration == gen else { return }
+            self.isClosing = false
+            self.panel.orderOut(nil)
+            AppleSpringMotion.clearBloomAnimations(on: self.surfaceHost.animationRootView)
+            if restoreFocus, let appToRestore, !appToRestore.isTerminated {
+                appToRestore.activate(options: [])
+            }
         }
     }
 

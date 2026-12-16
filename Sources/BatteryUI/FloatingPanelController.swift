@@ -4,6 +4,14 @@ import QuartzCore
 
 private final class FlippedClipView: NSClipView {
     override var isFlipped: Bool { true }
+
+    override func constrainBoundsRect(_ proposedBounds: NSRect) -> NSRect {
+        var rect = super.constrainBoundsRect(proposedBounds)
+        if let doc = documentView, doc.frame.height <= rect.height + 0.5 {
+            rect.origin.y = 0
+        }
+        return rect
+    }
 }
 
 internal final class NonActivatingPanel: NSPanel {
@@ -34,6 +42,10 @@ public final class FloatingPanelController {
     private var anchorWindowMoveObserver: NSObjectProtocol?
     private var anchorWindowResizeObserver: NSObjectProtocol?
     private var pendingAnchorRelayoutWorkItem: DispatchWorkItem?
+    private var isClosing: Bool = false
+    private var animationGeneration: UInt64 = 0
+    private var lastAnchorPivot: CGPoint = CGPoint(x: 158, y: 260)
+    private var lastAppliedShadowInset: CGFloat = 0
 
     internal var vibrancyMaskImageForTesting: NSImage? {
         surfaceHost.classicMaskImageForTesting
@@ -57,8 +69,16 @@ public final class FloatingPanelController {
         return scrollView.frame
     }
 
+    internal var panelFrameForTesting: NSRect {
+        panel.frame
+    }
+
+    internal var contentContainerAppearanceNameForTesting: NSAppearance.Name? {
+        surfaceHost.contentContainer.appearance?.name
+    }
+
     public var isShown: Bool {
-        panel.isVisible
+        panel.isVisible && !isClosing
     }
 
     public init(
@@ -102,6 +122,7 @@ public final class FloatingPanelController {
         scroll.scrollerStyle = .overlay
         let clipView = FlippedClipView()
         clipView.drawsBackground = false
+        clipView.automaticallyAdjustsContentInsets = false
         scroll.contentView = clipView
         self.scrollView = scroll
         surfaceHost.contentContainer.addSubview(scroll)
@@ -132,15 +153,20 @@ public final class FloatingPanelController {
         contentViewController.onAnimatedSizeChanged = { [weak self] in
             self?.updateFrameIfVisible(animated: true)
         }
+        contentViewController.onAppearanceModeTransition = { [weak self] in
+            self?.handleAppearanceModeTransition()
+        }
         contentViewController.onPageTransition = { [weak self] direction in
             self?.handlePageTransition(direction: direction)
         }
         contentViewController.onBackdropClick = { [weak self] in
             self?.close()
         }
+        lastAppliedShadowInset = contentViewController.transparentShadowInset
     }
 
     deinit {
+        animationGeneration &+= 1
         removeEventMonitors()
         removeAnchorWindowObservers()
     }
@@ -160,6 +186,8 @@ public final class FloatingPanelController {
     }
 
     public func open(relativeTo button: NSStatusBarButton) {
+        animationGeneration &+= 1
+        isClosing = false
         anchorButton = button
         let frontmost = NSWorkspace.shared.frontmostApplication
         if frontmost?.processIdentifier != ProcessInfo.processInfo.processIdentifier {
@@ -169,6 +197,7 @@ public final class FloatingPanelController {
         }
 
         contentController.showDashboard(animated: false)
+        lastAppliedShadowInset = contentController.transparentShadowInset
         let finalFrame = computeFrame(relativeTo: button)
         panel.setFrame(finalFrame, display: true)
         panel.alphaValue = 1.0
@@ -193,6 +222,7 @@ public final class FloatingPanelController {
         } else {
             anchorPivot = CGPoint(x: finalFrame.width / 2.0, y: finalFrame.height)
         }
+        lastAnchorPivot = anchorPivot
 
         AppleSpringMotion.animateControlCenterBloom(
             view: surfaceHost.animationRootView,
@@ -202,7 +232,14 @@ public final class FloatingPanelController {
     }
 
     internal func showForTesting() {
+        animationGeneration &+= 1
+        isClosing = false
         contentController.showDashboard(animated: false)
+        lastAppliedShadowInset = contentController.transparentShadowInset
+        AppleSpringMotion.clearBloomAnimations(
+            on: surfaceHost.animationRootView,
+            modules: contentController.dashboardBloomModules
+        )
         panel.contentView?.layoutSubtreeIfNeeded()
         panel.alphaValue = 1.0
         panel.orderFrontRegardless()
@@ -221,18 +258,115 @@ public final class FloatingPanelController {
     private func close(restoreFocus: Bool) {
         removeEventMonitors()
         removeAnchorWindowObservers()
-        AppleSpringMotion.clearBloomAnimations(
-            on: surfaceHost.animationRootView,
-            modules: contentController.dashboardBloomModules
-        )
         contentController.setPopoverVisible(false)
-        if panel.isVisible {
-            panel.orderOut(nil)
-        }
+
         let appToRestore = previousFrontmostApp
         previousFrontmostApp = nil
-        if restoreFocus, let appToRestore, !appToRestore.isTerminated {
-            appToRestore.activate(options: [])
+
+        guard panel.isVisible, !isClosing else {
+            if restoreFocus, let appToRestore, !appToRestore.isTerminated {
+                appToRestore.activate(options: [])
+            }
+            return
+        }
+
+        // Only animate close when opened interactively (anchorButton != nil); headless unit tests dismiss synchronously
+        guard let button = anchorButton else {
+            AppleSpringMotion.clearBloomAnimations(
+                on: surfaceHost.animationRootView,
+                modules: contentController.dashboardBloomModules
+            )
+            panel.orderOut(nil)
+            if restoreFocus, let appToRestore, !appToRestore.isTerminated {
+                appToRestore.activate(options: [])
+            }
+            return
+        }
+
+        isClosing = true
+        animationGeneration &+= 1
+        let gen = animationGeneration
+
+        let pivot: CGPoint
+        if let buttonWindow = button.window {
+            let buttonScreen = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
+            let localX = min(panel.frame.width - 24, max(24, buttonScreen.midX - panel.frame.minX))
+            pivot = CGPoint(x: localX, y: panel.frame.height)
+        } else {
+            pivot = CGPoint(x: lastAnchorPivot.x, y: panel.frame.height)
+        }
+        lastAnchorPivot = pivot
+
+        let rootView = surfaceHost.animationRootView
+        AppleSpringMotion.animateControlCenterCollapse(view: rootView, pivot: pivot) { [weak self] in
+            guard let self, self.animationGeneration == gen else { return }
+            self.isClosing = false
+            self.panel.orderOut(nil)
+            AppleSpringMotion.clearBloomAnimations(
+                on: self.surfaceHost.animationRootView,
+                modules: self.contentController.dashboardBloomModules
+            )
+            if restoreFocus, let appToRestore, !appToRestore.isTerminated {
+                appToRestore.activate(options: [])
+            }
+        }
+    }
+
+    /// Transitions cleanly between Classic Frosted and Modular Liquid Glass with 0.00pt visible card shift:
+    /// adjusts invisible shadow gutter frame synchronously (cards stay pixel-locked), then smoothly animates
+    /// ONLY the vertical height change (revealing/collapsing the transparency slider) + subtle material settle.
+    private func handleAppearanceModeTransition() {
+        let newShadowInset = contentController.transparentShadowInset
+        let insetDelta = newShadowInset - lastAppliedShadowInset
+        lastAppliedShadowInset = newShadowInset
+
+        guard panel.isVisible, !isClosing, let button = anchorButton else { return }
+        let oldHeight = panel.frame.height
+        let targetFrame = computeFrame(relativeTo: button)
+
+        // Exact vertical inset difference: Liquid Glass (16 top + 26 bottom = 42) vs Classic (11 top + 12 bottom = 23) = ±19pt
+        let verticalInsetDelta: CGFloat = insetDelta > 0 ? 19 : (insetDelta < 0 ? -19 : 0)
+        let startHeight = max(160, oldHeight + verticalInsetDelta)
+        let startFrame = NSRect(
+            x: targetFrame.origin.x,
+            y: round(targetFrame.maxY - startHeight),
+            width: targetFrame.width,
+            height: startHeight
+        )
+        panel.setFrame(startFrame, display: true)
+        panel.contentView?.layoutSubtreeIfNeeded()
+
+        let deltaHeight = abs(targetFrame.height - startFrame.height)
+        if deltaHeight > 0.5 {
+            let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = reduceMotion ? 0.11 : 0.22
+                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
+                ctx.allowsImplicitAnimation = true
+                panel.animator().setFrame(targetFrame, display: true)
+            }, completionHandler: { [weak self] in
+                self?.panel.invalidateShadow()
+            })
+        } else {
+            panel.invalidateShadow()
+        }
+
+        // Subtle crisp material settle (0.988 -> 1.0) with zero horizontal/vertical displacement
+        if !AppleSpringMotion.reduceMotion {
+            let animView = surfaceHost.animationRootView
+            animView.wantsLayer = true
+            if let layer = animView.layer, animView.bounds.width > 0, animView.bounds.height > 0 {
+                let startT = AppleSpringMotion.centeredScaleTransform(for: animView.bounds, scale: 0.988)
+                let settle = CASpringAnimation(keyPath: "transform")
+                settle.fromValue = NSValue(caTransform3D: startT)
+                settle.toValue = NSValue(caTransform3D: CATransform3DIdentity)
+                settle.mass = 0.75
+                settle.stiffness = 380
+                settle.damping = 26
+                settle.duration = max(0.22, settle.settlingDuration)
+                settle.isRemovedOnCompletion = true
+                layer.add(settle, forKey: "apple.mode.settle")
+            }
         }
     }
 
@@ -330,20 +464,22 @@ public final class FloatingPanelController {
 
         let width = contentController.preferredPanelWidth
         let fittingHeight = contentController.fittingHeight()
-        let shadowInset = contentController.transparentShadowInset
+        let extraShadowGutter = contentController.transparentShadowInset
+        let topGap = contentController.panelTopGap
 
+        // Compute canonical classic panel width (316pt = 292pt cards + 12pt classic padding on each side)
+        // first, then expand symmetrically by `extraShadowGutter` (14pt in Liquid Glass, 0pt in Classic).
+        // Guarantees 0.00pt horizontal & vertical card displacement across mode switches!
+        let classicWidth = PopoverContentViewController.preferredWidth
         let margin: CGFloat = 8
-        let topGap: CGFloat = shadowInset > 0 ? 0 : 5
-        let maxAvailableHeight = max(240, floor(buttonFrameInScreen.minY - screenFrame.minY + shadowInset - margin - topGap))
+        var classicOriginX = buttonFrameInScreen.midX - classicWidth / 2.0
+        classicOriginX = min(classicOriginX, screenFrame.maxX - classicWidth - margin)
+        classicOriginX = max(classicOriginX, screenFrame.minX + margin)
+
+        let originX = classicOriginX - extraShadowGutter
+        let maxAvailableHeight = max(240, floor(buttonFrameInScreen.minY - screenFrame.minY + extraShadowGutter - margin - topGap))
         let height = min(fittingHeight, maxAvailableHeight)
-
-        // Position so the visible card edges align cleanly with the menu bar icon & screen margin,
-        // letting the transparent shadow-breathing gutter bleed cleanly toward the edges.
-        var originX = buttonFrameInScreen.midX - width / 2.0
-        originX = min(originX, screenFrame.maxX - (width - shadowInset) - margin)
-        originX = max(originX, screenFrame.minX - shadowInset + margin)
-
-        let originY = max(screenFrame.minY - shadowInset + margin, buttonFrameInScreen.minY - height - topGap)
+        let originY = max(screenFrame.minY - extraShadowGutter + margin, buttonFrameInScreen.minY - height - topGap)
         return NSRect(x: round(originX), y: round(originY), width: width, height: height)
     }
 

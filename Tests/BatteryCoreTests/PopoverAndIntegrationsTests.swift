@@ -454,6 +454,19 @@ final class PopoverAndIntegrationsTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(panel.scrollViewFrameForTesting.height, 200, "Classic Frosted scrollView must preserve full height")
         XCTAssertGreaterThanOrEqual(vc.view.frame.width, 300, "Classic Frosted documentView must remain visible and laid out")
         XCTAssertGreaterThanOrEqual(vc.view.frame.height, 150, "Classic Frosted documentView must remain visible and laid out")
+        // Verify Classic Frosted sets standard Aqua/DarkAqua (never VibrantDark) so macOS 27 switches never flash cyan
+        let classicAppearanceName = panel.contentContainerAppearanceNameForTesting
+        XCTAssertTrue(
+            classicAppearanceName == .darkAqua || classicAppearanceName == .aqua,
+            "Classic Frosted contentContainer must use standard Aqua/DarkAqua (got \(String(describing: classicAppearanceName)))"
+        )
+        // Verify exact 0.00pt visible card coordinate parity between Classic Frosted and Liquid Glass
+        let classicWidth = vc.preferredPanelWidth
+        let classicTopGap = vc.panelTopGap
+        let classicInset = vc.transparentShadowInset
+        XCTAssertEqual(classicWidth, 316)
+        XCTAssertEqual(classicTopGap, 5)
+        XCTAssertEqual(classicInset, 0)
 
         // Switch back to Liquid Glass mode and set transparency to 0.90 -> persists cleanly and preserves full frames
         vc.setAppearanceModeForTesting(.liquidGlass)
@@ -465,6 +478,9 @@ final class PopoverAndIntegrationsTests: XCTestCase {
             XCTAssertTrue(vc.areModuleCardsUsingNativeGlassForTesting)
             XCTAssertTrue(vc.isHeaderUsingNativeGlassButtonsForTesting)
             XCTAssertTrue(vc.isQuitButtonUsingNativeGlassForTesting)
+            XCTAssertNil(panel.contentContainerAppearanceNameForTesting, "Liquid Glass mode must leave appearance nil for native adaptive glass")
+            XCTAssertEqual(vc.preferredPanelWidth - vc.transparentShadowInset * 2, classicWidth, accuracy: 0.01, "Visible card column width and horizontal origin must have 0.00pt shift")
+            XCTAssertEqual(vc.panelTopGap + 16, classicTopGap + 11, accuracy: 0.01, "Visible top edge below menu bar must have 0.00pt shift")
         }
         XCTAssertTrue(panel.panelContentViewIsSurfaceForTesting)
         XCTAssertGreaterThanOrEqual(panel.contentContainerFrameForTesting.width, 300)
@@ -549,6 +565,14 @@ final class PopoverAndIntegrationsTests: XCTestCase {
         AppleSpringMotion.animateControlCenterBloom(view: testView, pivot: bloomPivot)
         AppleSpringMotion.clearBloomAnimations(on: testView)
         XCTAssertNil(testView.layer?.animationKeys(), "Clearing bloom animations must leave zero idle animations")
+
+        let collapseExp = expectation(description: "Control Center collapse animation completes cleanly")
+        AppleSpringMotion.animateControlCenterCollapse(view: testView, pivot: bloomPivot) {
+            collapseExp.fulfill()
+        }
+        wait(for: [collapseExp], timeout: 1.0)
+        AppleSpringMotion.clearBloomAnimations(on: testView)
+        XCTAssertNil(testView.layer?.animationKeys(), "Clearing collapse animations must leave zero idle animations")
     }
 
     func testDashboardShowsTodayActiveUsageCardWithoutExtraPolling() {

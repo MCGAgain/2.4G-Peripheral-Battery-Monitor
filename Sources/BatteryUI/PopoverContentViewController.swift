@@ -346,7 +346,8 @@ public final class PopoverContentViewController: NSViewController {
         }
     }
 
-    public static let preferredWidth: CGFloat = 316
+    public static let cardColumnWidth: CGFloat = 292
+    public static let preferredWidth: CGFloat = 316 // 292 + 12*2
     internal static let liquidGlassShadowGutter: CGFloat = 26
     internal static let classicPadding: CGFloat = 12
 
@@ -356,14 +357,21 @@ public final class PopoverContentViewController: NSViewController {
             && !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
     }
 
+    /// Extra invisible shadow gutter beyond the classic panel outer edge (`14pt` in Liquid Glass, `0pt` in Classic).
+    /// Guarantees visible cards stay locked to the EXACT same screen X, Y, and 292pt width across mode switches!
     public var transparentShadowInset: CGFloat {
-        isUsingModularGlassLayout ? Self.liquidGlassShadowGutter : 0
+        isUsingModularGlassLayout ? (Self.liquidGlassShadowGutter - Self.classicPadding) : 0
+    }
+
+    /// Exact gap between the menu bar bottom edge and the window top edge (`0pt` in Glass + `16pt` topInset = `16pt`;
+    /// `5pt` in Classic + `11pt` topInset = `16pt` — exact 0.00pt vertical parity!).
+    public var panelTopGap: CGFloat {
+        isUsingModularGlassLayout ? 0 : 5
     }
 
     public var preferredPanelWidth: CGFloat {
-        isUsingModularGlassLayout
-            ? (296 + Self.liquidGlassShadowGutter * 2)
-            : Self.preferredWidth
+        let sideInset: CGFloat = isUsingModularGlassLayout ? Self.liquidGlassShadowGutter : Self.classicPadding
+        return Self.cardColumnWidth + sideInset * 2
     }
 
     private let store: BatteryStore
@@ -378,6 +386,7 @@ public final class PopoverContentViewController: NSViewController {
 
     public var onPreferredSizeChanged: (() -> Void)?
     public var onAnimatedSizeChanged: (() -> Void)?
+    public var onAppearanceModeTransition: (() -> Void)?
     public var onPageTransition: ((PageTransitionDirection) -> Void)?
     public var onBackdropClick: (() -> Void)?
 
@@ -860,14 +869,6 @@ public final class PopoverContentViewController: NSViewController {
             if sliderVisibilityChanged && !shouldHideSlider && isPopoverVisible && !AppleSpringMotion.reduceMotion {
                 transparencySliderSection.wantsLayer = true
                 if let layer = transparencySliderSection.layer {
-                    let fade = CABasicAnimation(keyPath: "opacity")
-                    fade.fromValue = Float(0.0)
-                    fade.toValue = Float(1.0)
-                    fade.duration = 0.20
-                    fade.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
-                    fade.isRemovedOnCompletion = true
-                    layer.add(fade, forKey: "apple.slider.fade")
-
                     let slide = CASpringAnimation(keyPath: "transform.translation.y")
                     slide.fromValue = CGFloat(6.0)
                     slide.toValue = CGFloat(0.0)
@@ -881,7 +882,11 @@ public final class PopoverContentViewController: NSViewController {
             }
             view.layoutSubtreeIfNeeded()
             lastReportedFittingHeight = fittingHeight()
-            onAnimatedSizeChanged?()
+            if geometryChanged, let onAppearanceModeTransition {
+                onAppearanceModeTransition()
+            } else {
+                onAnimatedSizeChanged?()
+            }
         }
     }
 
@@ -1484,9 +1489,10 @@ public final class PopoverContentViewController: NSViewController {
         let useModularGlass = isUsingModularGlassLayout
 
         // Provide generous 26pt transparent shadow-breathing gutter in modular Liquid Glass mode
-        // so NSGlassEffectView's natural ~24pt drop shadow feathers smoothly to alpha=0 with zero seam.
+        // while keeping visible card column width (292pt) and top offset below menu bar (16pt)
+        // 100% identical between Liquid Glass and Classic Frosted -> ZERO pixel displacement on switch!
         let sideInset: CGFloat = useModularGlass ? Self.liquidGlassShadowGutter : Self.classicPadding
-        let topInset: CGFloat = useModularGlass ? 10 : 13
+        let topInset: CGFloat = useModularGlass ? 16 : 11
         let bottomInset: CGFloat = useModularGlass ? Self.liquidGlassShadowGutter : 12
         containerWidthConstraint?.constant = preferredPanelWidth
         rootLeadingConstraint?.constant = sideInset

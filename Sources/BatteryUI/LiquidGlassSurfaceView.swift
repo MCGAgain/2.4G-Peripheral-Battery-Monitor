@@ -451,6 +451,8 @@ internal final class PanelSurfaceHost {
                 panel.hasShadow = false
                 panel.contentView = glassContainer
 
+                // Restore nil appearance so NSGlassEffectView's native adaptive appearance runs unimpeded.
+                contentContainer.appearance = nil
                 // NSGlassEffectContainerView binds its contentView via Auto Layout;
                 // reset frame & autoresizing cleanly before handing off.
                 contentContainer.translatesAutoresizingMaskIntoConstraints = true
@@ -484,6 +486,11 @@ internal final class PanelSurfaceHost {
                 NSLayoutConstraint.activate(classicContainerConstraints)
                 swappedContentView = true
             }
+            // Prevent NSVisualEffectView's legacy NSAppearanceNameVibrantDark from causing macOS 27
+            // AppKitSwitch press highlight to boost system blue (#007AFF) into electric cyan (#4EE5FF).
+            let appAppearance = NSApp?.effectiveAppearance ?? classicVibrancyView.effectiveAppearance
+            let isDark = appAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            contentContainer.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
             configureClassicVibrancy(
                 classicVibrancyView,
                 mode: _mode,
@@ -494,15 +501,6 @@ internal final class PanelSurfaceHost {
 
         if swappedContentView {
             panel.contentView?.layoutSubtreeIfNeeded()
-            if panel.isVisible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
-               let layer = panel.contentView?.layer {
-                let transition = CATransition()
-                transition.type = .fade
-                transition.duration = 0.22
-                transition.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
-                transition.isRemovedOnCompletion = true
-                layer.add(transition, forKey: "apple.surface.modeFade")
-            }
         }
         if swappedContentView || forceShadowInvalidation {
             panel.invalidateShadow()

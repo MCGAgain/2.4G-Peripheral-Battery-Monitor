@@ -122,6 +122,73 @@ internal enum AppleSpringMotion {
         }
     }
 
+    /// Apple macOS 27 Control Center collapse animation retracting cleanly back into the menu bar anchor.
+    /// Sets model `opacity = 0` & `transform = endTransform` before running so there is ZERO 1-frame flash
+    /// before `completion` orders the panel out.
+    static func animateControlCenterCollapse(
+        view: NSView,
+        pivot: CGPoint,
+        completion: @escaping () -> Void
+    ) {
+        view.wantsLayer = true
+        guard let layer = view.layer else {
+            completion()
+            return
+        }
+
+        let fromTransform = layer.presentation()?.transform ?? layer.transform
+        let fromOpacity = layer.presentation()?.opacity ?? layer.opacity
+
+        if reduceMotion {
+            CATransaction.begin()
+            CATransaction.setCompletionBlock(completion)
+            CATransaction.setDisableActions(true)
+            layer.removeAnimation(forKey: bloomTransformKey)
+            layer.removeAnimation(forKey: bloomOpacityKey)
+            layer.opacity = 0.0
+            CATransaction.setDisableActions(false)
+
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = Float(fromOpacity)
+            fade.toValue = Float(0.0)
+            fade.duration = 0.10
+            fade.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            fade.isRemovedOnCompletion = true
+            layer.add(fade, forKey: bloomOpacityKey)
+            CATransaction.commit()
+            return
+        }
+
+        let endTransform = pivotScaleTranslateTransform(pivot: pivot, scale: 0.88, dy: 10)
+        let timing = CAMediaTimingFunction(controlPoints: 0.32, 0.0, 0.67, 0.0)
+
+        CATransaction.begin()
+        CATransaction.setCompletionBlock(completion)
+        CATransaction.setDisableActions(true)
+        layer.removeAnimation(forKey: bloomTransformKey)
+        layer.removeAnimation(forKey: bloomOpacityKey)
+        layer.transform = endTransform
+        layer.opacity = 0.0
+        CATransaction.setDisableActions(false)
+
+        let scaleAnim = CABasicAnimation(keyPath: "transform")
+        scaleAnim.fromValue = NSValue(caTransform3D: fromTransform)
+        scaleAnim.toValue = NSValue(caTransform3D: endTransform)
+        scaleAnim.duration = 0.15
+        scaleAnim.timingFunction = timing
+        scaleAnim.isRemovedOnCompletion = true
+        layer.add(scaleAnim, forKey: bloomTransformKey)
+
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = Float(fromOpacity)
+        fade.toValue = Float(0.0)
+        fade.duration = 0.14
+        fade.timingFunction = timing
+        fade.isRemovedOnCompletion = true
+        layer.add(fade, forKey: bloomOpacityKey)
+        CATransaction.commit()
+    }
+
     static func clearBloomAnimations(on view: NSView, modules: [NSView] = []) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -254,19 +321,14 @@ internal enum AppleSpringMotion {
 
         let dx: CGFloat = (direction == .forward) ? 16.0 : -16.0
 
-        let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = Float(0.0)
-        fade.toValue = Float(1.0)
-        fade.duration = 0.16
-        fade.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
-        fade.isRemovedOnCompletion = true
-        contentLayer.add(fade, forKey: pageFadeAnimationKey)
-
+        // Avoid layer-level `opacity < 1.0` over the content container because macOS 27 SwiftUI-hosted
+        // glass controls (`AppKitSegmentedControl`, `AppKitSwitch`) darken transiently under group alpha.
+        // Pure critically-damped horizontal slide keeps native glass controls crisp on every single frame.
         let slide = CASpringAnimation(keyPath: "transform.translation.x")
         slide.fromValue = dx
         slide.toValue = CGFloat(0.0)
-        slide.mass = 0.9
-        slide.stiffness = 320
+        slide.mass = 0.85
+        slide.stiffness = 360
         slide.damping = 32
         slide.initialVelocity = 0.0
         slide.duration = max(0.20, slide.settlingDuration)
@@ -274,7 +336,13 @@ internal enum AppleSpringMotion {
         contentLayer.add(slide, forKey: pageSlideAnimationKey)
 
         if let titleLayer = titleView?.layer {
-            titleLayer.add(fade, forKey: pageFadeAnimationKey)
+            let titleFade = CABasicAnimation(keyPath: "opacity")
+            titleFade.fromValue = Float(0.0)
+            titleFade.toValue = Float(1.0)
+            titleFade.duration = 0.15
+            titleFade.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
+            titleFade.isRemovedOnCompletion = true
+            titleLayer.add(titleFade, forKey: pageFadeAnimationKey)
 
             let titleSlide = CABasicAnimation(keyPath: "transform.translation.x")
             titleSlide.fromValue = dx * 0.45
