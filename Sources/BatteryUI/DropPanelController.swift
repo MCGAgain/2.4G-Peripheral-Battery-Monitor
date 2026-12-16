@@ -187,6 +187,8 @@ private final class DropTargetCardView: NSView {
         isDragHighlighted = false
         isPointerHovered = false
         isPressed = false
+        AppleSpringMotion.resetScaleImmediately(view: self)
+        AppleSpringMotion.resetScaleImmediately(view: iconView)
         updateVisualStyle(animated: false)
     }
 
@@ -316,26 +318,21 @@ private final class DropTargetCardView: NSView {
             }
         }
 
-        let targetScale: CGFloat = isPressed ? 0.96 : (emphasized ? 1.08 : (active ? 1.03 : 1.0))
-        if let iconLayer = iconView.layer {
-            let size = iconView.bounds.size
-            let transform: CATransform3D
-            if size.width > 0 && size.height > 0 && targetScale != 1.0 {
-                let cx = size.width / 2.0
-                let cy = size.height / 2.0
-                var t = CATransform3DIdentity
-                t = CATransform3DTranslate(t, cx, cy, 0)
-                t = CATransform3DScale(t, targetScale, targetScale, 1.0)
-                t = CATransform3DTranslate(t, -cx, -cy, 0)
-                transform = t
+        let targetIconScale: CGFloat = isPressed ? 0.94 : (emphasized ? 1.09 : (active ? 1.03 : 1.0))
+        if animated {
+            if isPressed {
+                AppleSpringMotion.animateSquish(view: self, scale: 0.94)
+                AppleSpringMotion.animateSquish(view: iconView, scale: targetIconScale)
+            } else if emphasized {
+                AppleSpringMotion.animateRebound(view: self, toScale: 1.035, mass: 0.75, stiffness: 400, damping: 16.5, initialVelocity: 1.5)
+                AppleSpringMotion.animateRebound(view: iconView, toScale: targetIconScale, mass: 0.75, stiffness: 400, damping: 16.5, initialVelocity: 1.5)
             } else {
-                transform = CATransform3DIdentity
+                AppleSpringMotion.animateRebound(view: self, toScale: 1.0)
+                AppleSpringMotion.animateRebound(view: iconView, toScale: targetIconScale, mass: 0.80, stiffness: 360, damping: 20, initialVelocity: 0.5)
             }
-            CATransaction.begin()
-            CATransaction.setDisableActions(!animated)
-            CATransaction.setAnimationDuration(isPressed ? 0.10 : 0.14)
-            iconLayer.transform = transform
-            CATransaction.commit()
+        } else {
+            AppleSpringMotion.resetScaleImmediately(view: self)
+            AppleSpringMotion.resetScaleImmediately(view: iconView)
         }
     }
 

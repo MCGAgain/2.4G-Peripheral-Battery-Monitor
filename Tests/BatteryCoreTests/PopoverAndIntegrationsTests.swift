@@ -101,11 +101,21 @@ final class PopoverAndIntegrationsTests: XCTestCase {
         vc.showSettings()
         vc.reloadData()
 
-        let settingsTexts = collectLabels(in: vc.view).joined(separator: " | ")
-        XCTAssertTrue(settingsTexts.contains("设备管理"), "Settings should show device management section")
-        XCTAssertTrue(settingsTexts.contains("同步到 macOS 电池小组件"), "Settings should include macOS Batteries widget sync toggle")
-        XCTAssertTrue(settingsTexts.contains("Akko Air 01"))
-        XCTAssertTrue(settingsTexts.contains("Mi Mouse 4 Pro"))
+        let rootTexts = collectLabels(in: vc.view).joined(separator: " | ")
+        XCTAssertTrue(rootTexts.contains("设置"))
+        XCTAssertTrue(rootTexts.contains("设备管理"), "Settings root should show device management entry")
+        XCTAssertTrue(rootTexts.contains("菜单栏与外观"), "Settings root should show appearance entry")
+        XCTAssertTrue(rootTexts.contains("隔空快传"), "Settings root should show Quick Drop entry")
+        XCTAssertTrue(rootTexts.contains("同步到 macOS 电池小组件"), "Settings root should include macOS Batteries widget sync toggle")
+        XCTAssertLessThan(vc.fittingHeight(), 420, "Compact 2-level Settings root must fit without scrolling")
+
+        vc.showDevicesSettings()
+        vc.reloadData()
+
+        let devicesTexts = collectLabels(in: vc.view).joined(separator: " | ")
+        XCTAssertTrue(devicesTexts.contains("设备管理"))
+        XCTAssertTrue(devicesTexts.contains("Akko Air 01"))
+        XCTAssertTrue(devicesTexts.contains("Mi Mouse 4 Pro"))
 
         // Toggle menu bar visibility through controller helper / store
         vc.setDeviceMenuBarVisibility(deviceID: keyboard.id, visible: false)
@@ -114,6 +124,11 @@ final class PopoverAndIntegrationsTests: XCTestCase {
         // Remove disconnected device through controller action
         vc.removeManagedDevice(deviceID: mouse.id)
         XCTAssertNil(store.snapshot(for: mouse.id))
+
+        vc.navigateBack()
+        XCTAssertEqual(vc.currentPageTitleForTesting, "设置")
+        vc.navigateBack()
+        XCTAssertEqual(vc.currentPageTitleForTesting, "Peripherals")
     }
 
     func testRuntimeGuardsBundleSafetyAndDuplicateInstance() {
@@ -318,33 +333,97 @@ final class PopoverAndIntegrationsTests: XCTestCase {
 
         panel.showForTesting()
         vc.showSettings()
+        vc.showAppearanceSettings()
         vc.reloadData()
 
-        let settingsLabels = collectLabels(in: vc.view).joined(separator: " | ")
-        XCTAssertTrue(settingsLabels.contains("外观"))
-        XCTAssertTrue(settingsLabels.contains("经典磨砂"))
+        let appearanceLabels = collectLabels(in: vc.view).joined(separator: " | ")
+        XCTAssertTrue(appearanceLabels.contains("外观"))
+        XCTAssertTrue(appearanceLabels.contains("经典磨砂"))
+        XCTAssertTrue(appearanceLabels.contains("菜单栏样式"))
+        XCTAssertLessThan(vc.fittingHeight(), 340, "Appearance subpage should stay compact so wallpaper remains visible behind glass")
 
-        if LiquidGlassSurfaceView.supportsNativeLiquidGlass && !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency {
+        let expectNativeGlass = LiquidGlassSurfaceView.supportsNativeLiquidGlass
+            && !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        if expectNativeGlass {
             XCTAssertTrue(panel.isUsingNativeLiquidGlassForTesting, "macOS 26+ with intensity 0.65 must activate native NSGlassEffectView")
+            XCTAssertTrue(vc.isHeaderUsingNativeGlassButtonsForTesting, "macOS 26+ with intensity 0.65 must use native .glass header buttons")
+            XCTAssertTrue(vc.isQuitButtonUsingNativeGlassForTesting, "macOS 26+ with intensity 0.65 must use native .glass capsule buttons")
         }
 
-        // Slide to 0.0 -> switches cleanly to classic NSVisualEffectView with zero onChange rebuild churn
+        // Slide to 0.0 -> switches cleanly to classic NSVisualEffectView & classic borderless buttons with zero onChange rebuild churn
         vc.setGlassSliderForTesting(0.0)
         XCTAssertEqual(onChangeCalls, 0, "Dragging Liquid Glass slider must NOT emit store.onChange view-rebuild churn")
         XCTAssertEqual(appearanceValues.last ?? -1, 0.0, accuracy: 0.001)
         XCTAssertFalse(panel.isUsingNativeLiquidGlassForTesting, "0% intensity must switch cleanly back to classic frosted vibrancy")
+        XCTAssertFalse(vc.isHeaderUsingNativeGlassButtonsForTesting, "0% intensity must revert buttons cleanly to classic borderless style")
+        XCTAssertFalse(vc.isQuitButtonUsingNativeGlassForTesting)
 
-        // Slide to 0.90 -> smooth clear Liquid Glass & persists cleanly across store reload
+        // Slide to 0.90 -> smooth clear Liquid Glass & native glass buttons re-enabled & persists cleanly
         vc.setGlassSliderForTesting(0.90)
         XCTAssertEqual(onChangeCalls, 0)
-        if LiquidGlassSurfaceView.supportsNativeLiquidGlass && !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency {
+        if expectNativeGlass {
             XCTAssertTrue(panel.isUsingNativeLiquidGlassForTesting)
+            XCTAssertTrue(vc.isHeaderUsingNativeGlassButtonsForTesting)
+            XCTAssertTrue(vc.isQuitButtonUsingNativeGlassForTesting)
         }
 
         let reloaded = BatteryStore(defaults: defaults)
         XCTAssertEqual(reloaded.liquidGlassIntensity, 0.90, accuracy: 0.001)
 
         panel.close()
+    }
+
+    func testTwoLevelSettingsTransitionsEmitDirectionalNavigationAndPreserveAnchorPoint() {
+        let store = makeIsolatedStore()
+        let vc = PopoverContentViewController(
+            store: store,
+            onRefresh: {},
+            onToggleLoginItem: { _ in true },
+            loginItemStatus: { (false, nil) },
+            onQuit: {}
+        )
+        vc.loadView()
+        vc.setPopoverVisible(true)
+
+        var recordedDirections: [PageTransitionDirection] = []
+        vc.onPageTransition = { recordedDirections.append($0) }
+
+        vc.showSettings()
+        XCTAssertEqual(vc.currentPageTitleForTesting, "设置")
+        vc.showAppearanceSettings()
+        XCTAssertEqual(vc.currentPageTitleForTesting, "菜单栏与外观")
+        vc.navigateBack()
+        XCTAssertEqual(vc.currentPageTitleForTesting, "设置")
+        vc.showDevicesSettings()
+        XCTAssertEqual(vc.currentPageTitleForTesting, "设备管理")
+        vc.navigateBack()
+        vc.showQuickDropSettings()
+        XCTAssertEqual(vc.currentPageTitleForTesting, "隔空快传")
+        vc.navigateBack()
+        vc.navigateBack()
+        XCTAssertEqual(vc.currentPageTitleForTesting, "Peripherals")
+
+        XCTAssertEqual(
+            recordedDirections,
+            [.forward, .forward, .backward, .forward, .backward, .forward, .backward, .backward]
+        )
+
+        // Verify centered scale matrix math keeps visual center pinned even during spring overshoot
+        let testView = NSView(frame: NSRect(x: 0, y: 0, width: 120, height: 40))
+        testView.wantsLayer = true
+        let initialAnchor = testView.layer?.anchorPoint
+        for scale in [CGFloat(0.89), CGFloat(1.04)] {
+            let t = AppleSpringMotion.centeredScaleTransform(for: testView.bounds, scale: scale)
+            let affine = CATransform3DGetAffineTransform(t)
+            let center = CGPoint(x: 60, y: 20).applying(affine)
+            XCTAssertEqual(center.x, 60, accuracy: 0.001)
+            XCTAssertEqual(center.y, 20, accuracy: 0.001)
+        }
+        AppleSpringMotion.animateSquish(view: testView, scale: 0.92)
+        AppleSpringMotion.animateRebound(view: testView, toScale: 1.0)
+        AppleSpringMotion.resetScaleImmediately(view: testView)
+        XCTAssertEqual(testView.layer?.anchorPoint, initialAnchor, "Spring motion must never mutate AppKit layer anchorPoint")
+        XCTAssertNil(testView.layer?.animationKeys(), "Resetting spring scale must leave zero idle animations")
     }
 
     func testDashboardShowsTodayActiveUsageCardWithoutExtraPolling() {
@@ -394,16 +473,18 @@ final class PopoverAndIntegrationsTests: XCTestCase {
             weakVC = vc
 
             panel.showForTesting()
+            // Rapidly navigate across all 5 Control Center pages and sweep Liquid Glass slider
             vc.showSettings()
-            vc.reloadData()
-
-            // Rapidly sweep across classic (0.0), regular glass (0.3), clear glass (0.7, 1.0), and back
+            vc.showDevicesSettings()
+            vc.navigateBack()
+            vc.showAppearanceSettings()
             for value in [0.0, 0.25, 0.45, 0.70, 1.0, 0.0, 0.65, 0.0, 0.85] {
                 panel.setLiquidGlassIntensity(value)
             }
-
-            vc.showDashboard()
-            vc.reloadData()
+            vc.navigateBack()
+            vc.showQuickDropSettings()
+            vc.navigateBack()
+            vc.navigateBack()
             panel.close()
         }
 

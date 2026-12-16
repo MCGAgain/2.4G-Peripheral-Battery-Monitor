@@ -167,7 +167,10 @@ public final class FloatingPanelController {
         }
 
         contentViewController.onPreferredSizeChanged = { [weak self] in
-            self?.updateFrameIfVisible()
+            self?.updateFrameIfVisible(animated: false)
+        }
+        contentViewController.onPageTransition = { [weak self] direction in
+            self?.handlePageTransition(direction: direction)
         }
     }
 
@@ -178,6 +181,7 @@ public final class FloatingPanelController {
     /// Updates Liquid Glass intensity live in O(1) without rebuilding any content views.
     public func setLiquidGlassIntensity(_ intensity: Double) {
         glassSurface.intensity = intensity
+        contentController.setLiquidGlassIntensity(intensity)
         panel.invalidateShadow()
     }
 
@@ -198,7 +202,7 @@ public final class FloatingPanelController {
             previousFrontmostApp = nil
         }
 
-        contentController.showDashboard()
+        contentController.showDashboard(animated: false)
         let finalFrame = computeFrame(relativeTo: button)
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
 
@@ -237,7 +241,7 @@ public final class FloatingPanelController {
     }
 
     internal func showForTesting() {
-        contentController.showDashboard()
+        contentController.showDashboard(animated: false)
         panel.contentView?.layoutSubtreeIfNeeded()
         panel.alphaValue = 1.0
         panel.orderFrontRegardless()
@@ -266,11 +270,36 @@ public final class FloatingPanelController {
         }
     }
 
-    private func updateFrameIfVisible() {
+    private func handlePageTransition(direction: PageTransitionDirection) {
+        scrollView.contentView.scroll(to: .zero)
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        updateFrameIfVisible(animated: direction != .none)
+    }
+
+    private func updateFrameIfVisible(animated: Bool) {
         guard panel.isVisible, let button = anchorButton else { return }
-        let frame = computeFrame(relativeTo: button)
-        panel.setFrame(frame, display: true)
-        panel.invalidateShadow()
+        let targetFrame = computeFrame(relativeTo: button)
+        let deltaHeight = abs(targetFrame.height - panel.frame.height)
+
+        guard animated, deltaHeight > 0.5 else {
+            panel.setFrame(targetFrame, display: true)
+            panel.invalidateShadow()
+            return
+        }
+
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let duration: TimeInterval = reduceMotion
+            ? 0.11
+            : min(0.26, max(0.19, Double(deltaHeight) / 600.0))
+
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = duration
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
+            ctx.allowsImplicitAnimation = true
+            panel.animator().setFrame(targetFrame, display: true)
+        }, completionHandler: { [weak self] in
+            self?.panel.invalidateShadow()
+        })
     }
 
     private func computeFrame(relativeTo button: NSStatusBarButton) -> NSRect {

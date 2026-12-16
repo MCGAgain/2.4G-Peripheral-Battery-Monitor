@@ -705,6 +705,12 @@ final class QuickDropTests: XCTestCase {
         vc.showSettings()
         vc.reloadData()
 
+        let rootTexts = collectVisibleLabels(in: vc.view).joined(separator: " | ")
+        XCTAssertTrue(rootTexts.contains("隔空快传"), "Settings root must show Quick Drop navigation row")
+
+        vc.showQuickDropSettings()
+        vc.reloadData()
+
         let settingsTexts = collectVisibleLabels(in: vc.view).joined(separator: " | ")
         XCTAssertTrue(settingsTexts.contains("隔空快传"))
         XCTAssertTrue(settingsTexts.contains("AirDrop"))

@@ -29,6 +29,7 @@ private final class SubtleCardView: NSView {
     }
 }
 
+/// Interactive pill card for the Dashboard Quick Drop entry with Apple Control Center Q-弹 spring press.
 private final class InteractiveQuickDropRowView: NSView {
     var onClick: (() -> Void)?
 
@@ -44,7 +45,7 @@ private final class InteractiveQuickDropRowView: NSView {
         layer?.borderWidth = 0.5
         translatesAutoresizingMaskIntoConstraints = false
         setupContent()
-        updateAppearance(animated: false)
+        updateColors()
     }
 
     required init?(coder: NSCoder) {
@@ -125,15 +126,15 @@ private final class InteractiveQuickDropRowView: NSView {
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        updateAppearance(animated: false)
+        updateColors()
     }
 
-    private func updateAppearance(animated: Bool) {
+    private func updateColors() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             let alpha: CGFloat
             if isPressed {
-                alpha = isDark ? 0.16 : 0.12
+                alpha = isDark ? 0.165 : 0.125
             } else if isHovered {
                 alpha = isDark ? 0.115 : 0.09
             } else {
@@ -144,50 +145,207 @@ private final class InteractiveQuickDropRowView: NSView {
                 ? NSColor.white.withAlphaComponent(isHovered ? 0.22 : 0.13)
                 : NSColor.labelColor.withAlphaComponent(isHovered ? 0.13 : 0.075)).cgColor
         }
-
-        guard let layer else { return }
-        let targetScale: CGFloat = isPressed ? 0.975 : 1.0
-        let transform: CATransform3D
-        if targetScale != 1.0 && bounds.width > 0 && bounds.height > 0 {
-            let cx = bounds.width / 2.0
-            let cy = bounds.height / 2.0
-            var t = CATransform3DIdentity
-            t = CATransform3DTranslate(t, cx, cy, 0)
-            t = CATransform3DScale(t, targetScale, targetScale, 1.0)
-            t = CATransform3DTranslate(t, -cx, -cy, 0)
-            transform = t
-        } else {
-            transform = CATransform3DIdentity
-        }
-        CATransaction.begin()
-        CATransaction.setDisableActions(!animated || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
-        CATransaction.setAnimationDuration(isPressed ? 0.10 : 0.14)
-        CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0))
-        layer.transform = transform
-        CATransaction.commit()
     }
 
     override func mouseEntered(with event: NSEvent) {
         isHovered = true
-        updateAppearance(animated: true)
+        updateColors()
     }
 
     override func mouseExited(with event: NSEvent) {
+        let wasPressed = isPressed
         isHovered = false
         isPressed = false
-        updateAppearance(animated: true)
+        updateColors()
+        if wasPressed {
+            AppleSpringMotion.animateRebound(view: self, toScale: 1.0)
+        }
     }
 
     override func mouseDown(with event: NSEvent) {
         isPressed = true
-        updateAppearance(animated: true)
+        updateColors()
+        AppleSpringMotion.animateSquish(view: self, scale: 0.962)
     }
 
     override func mouseUp(with event: NSEvent) {
         let pt = convert(event.locationInWindow, from: nil)
         let inside = bounds.contains(pt)
         isPressed = false
-        updateAppearance(animated: true)
+        updateColors()
+        AppleSpringMotion.animateRebound(view: self, toScale: 1.0)
+        if inside {
+            onClick?()
+        }
+    }
+}
+
+/// Control Center drill-down navigation card used on Settings Root (`设备管理`, `菜单栏与外观`, `隔空快传`).
+private final class SettingsNavRowView: NSView {
+    var onClick: (() -> Void)?
+
+    private let iconBadge = NSView()
+    private let iconView = NSImageView()
+    private let titleLabel = NSTextField(labelWithString: "")
+    private let summaryLabel = NSTextField(labelWithString: "")
+    private let accentColor: NSColor
+
+    private var isHovered: Bool = false
+    private var isPressed: Bool = false
+    private var trackingArea: NSTrackingArea?
+
+    init(symbolName: String, title: String, accentColor: NSColor) {
+        self.accentColor = accentColor
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 11
+        layer?.masksToBounds = true
+        layer?.borderWidth = 0.5
+        translatesAutoresizingMaskIntoConstraints = false
+
+        setupContent(symbolName: symbolName, title: title)
+        updateColors()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        if let trackingArea {
+            removeTrackingArea(trackingArea)
+        }
+        onClick = nil
+    }
+
+    func setSummary(_ text: String) {
+        summaryLabel.stringValue = text
+    }
+
+    private func setupContent(symbolName: String, title: String) {
+        iconBadge.translatesAutoresizingMaskIntoConstraints = false
+        iconBadge.wantsLayer = true
+        iconBadge.layer?.cornerRadius = 12
+        iconBadge.layer?.masksToBounds = true
+
+        let iconConfig = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
+        let iconImg = NSImage(systemSymbolName: symbolName, accessibilityDescription: title)?
+            .withSymbolConfiguration(iconConfig)
+        iconImg?.isTemplate = true
+        iconView.image = iconImg
+        iconView.contentTintColor = accentColor
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconBadge.addSubview(iconView)
+
+        titleLabel.stringValue = title
+        titleLabel.font = .systemFont(ofSize: 12, weight: .medium)
+        titleLabel.textColor = .labelColor
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        summaryLabel.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
+        summaryLabel.textColor = .secondaryLabelColor
+        summaryLabel.alignment = .right
+        summaryLabel.lineBreakMode = .byTruncatingTail
+
+        let chevronConfig = NSImage.SymbolConfiguration(pointSize: 9.5, weight: .semibold)
+        let chevronImg = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?
+            .withSymbolConfiguration(chevronConfig)
+        chevronImg?.isTemplate = true
+        let chevronView = NSImageView()
+        chevronView.image = chevronImg
+        chevronView.contentTintColor = .tertiaryLabelColor
+        chevronView.setContentHuggingPriority(.required, for: .horizontal)
+
+        let row = NSStackView(views: [iconBadge, titleLabel, spacer, summaryLabel, chevronView])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 8
+        row.setCustomSpacing(5, after: summaryLabel)
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 40),
+            iconBadge.widthAnchor.constraint(equalToConstant: 24),
+            iconBadge.heightAnchor.constraint(equalToConstant: 24),
+            iconView.centerXAnchor.constraint(equalTo: iconBadge.centerXAnchor),
+            iconView.centerYAnchor.constraint(equalTo: iconBadge.centerYAnchor),
+            row.centerYAnchor.constraint(equalTo: centerYAnchor),
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 9),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+        ])
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = trackingArea {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColors()
+    }
+
+    private func updateColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            let alpha: CGFloat
+            if isPressed {
+                alpha = isDark ? 0.165 : 0.125
+            } else if isHovered {
+                alpha = isDark ? 0.115 : 0.09
+            } else {
+                alpha = isDark ? 0.075 : 0.055
+            }
+            layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(alpha).cgColor
+            layer?.borderColor = (isDark
+                ? NSColor.white.withAlphaComponent(isHovered ? 0.22 : 0.13)
+                : NSColor.labelColor.withAlphaComponent(isHovered ? 0.13 : 0.075)).cgColor
+            iconBadge.layer?.backgroundColor = accentColor.withAlphaComponent(isDark ? 0.22 : 0.14).cgColor
+        }
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        updateColors()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        let wasPressed = isPressed
+        isHovered = false
+        isPressed = false
+        updateColors()
+        if wasPressed {
+            AppleSpringMotion.animateRebound(view: self, toScale: 1.0)
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        isPressed = true
+        updateColors()
+        AppleSpringMotion.animateSquish(view: self, scale: 0.962)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        let inside = bounds.contains(pt)
+        isPressed = false
+        updateColors()
+        AppleSpringMotion.animateRebound(view: self, toScale: 1.0)
         if inside {
             onClick?()
         }
@@ -195,12 +353,33 @@ private final class InteractiveQuickDropRowView: NSView {
 }
 
 /// Apple Control Center inspired popover content with compact dual-horizon device cards,
-/// unified daily active usage + sparkline card, Quick Drop entry, and in-place Settings
-/// including live Liquid Glass intensity control.
+/// unified daily active usage + sparkline card, Quick Drop entry, native Liquid Glass buttons
+/// with Q-弹 spring physics, and a compact 2-level Control Center Settings hierarchy.
 public final class PopoverContentViewController: NSViewController {
     private enum Page {
         case dashboard
-        case settings
+        case settingsRoot
+        case settingsDevices
+        case settingsAppearance
+        case settingsQuickDrop
+
+        var title: String {
+            switch self {
+            case .dashboard: return "Peripherals"
+            case .settingsRoot: return "设置"
+            case .settingsDevices: return "设备管理"
+            case .settingsAppearance: return "菜单栏与外观"
+            case .settingsQuickDrop: return "隔空快传"
+            }
+        }
+
+        var depth: Int {
+            switch self {
+            case .dashboard: return 0
+            case .settingsRoot: return 1
+            case .settingsDevices, .settingsAppearance, .settingsQuickDrop: return 2
+            }
+        }
     }
 
     public static let preferredWidth: CGFloat = 308
@@ -216,15 +395,65 @@ public final class PopoverContentViewController: NSViewController {
     private let onOpenShareHostApp: ((ShareTargetID) -> Void)?
 
     public var onPreferredSizeChanged: (() -> Void)?
+    public var onPageTransition: ((PageTransitionDirection) -> Void)?
 
     private var currentPage: Page = .dashboard
+    private var glassButtonsEnabled: Bool
 
     private let rootStack = NSStackView()
     private let titleLabel = NSTextField(labelWithString: "Peripherals")
-    private let refreshButton = NSButton()
-    private let settingsButton = NSButton()
-    private let backButton = NSButton()
+    private lazy var backButton = GlassActionButton(
+        symbolName: "chevron.left",
+        accessibilityDescription: "返回",
+        diameter: 26,
+        pointSize: 11,
+        weight: .semibold,
+        glassEnabled: glassButtonsEnabled,
+        target: self,
+        action: #selector(handleBackClicked)
+    )
+    private lazy var refreshButton = GlassActionButton(
+        symbolName: "arrow.clockwise",
+        accessibilityDescription: "刷新",
+        diameter: 26,
+        pointSize: 11.5,
+        weight: .medium,
+        glassEnabled: glassButtonsEnabled,
+        target: self,
+        action: #selector(handleRefreshClicked)
+    )
+    private lazy var settingsButton = GlassActionButton(
+        symbolName: "gearshape",
+        accessibilityDescription: "设置",
+        diameter: 26,
+        pointSize: 12,
+        weight: .medium,
+        glassEnabled: glassButtonsEnabled,
+        target: self,
+        action: #selector(handleSettingsClicked)
+    )
+    private lazy var dashboardQuitButton = GlassActionButton(
+        title: "退出",
+        controlSize: .small,
+        fontSize: 11,
+        weight: .medium,
+        isAccent: false,
+        glassEnabled: glassButtonsEnabled,
+        target: self,
+        action: #selector(handleQuitClicked)
+    )
+    private lazy var settingsQuitButton = GlassActionButton(
+        title: "退出 BatteryMonitor",
+        controlSize: .regular,
+        fontSize: 11.5,
+        weight: .medium,
+        isAccent: false,
+        glassEnabled: glassButtonsEnabled,
+        target: self,
+        action: #selector(handleQuitClicked)
+    )
 
+    // Page 1: Dashboard
     private let dashboardContainer = NSStackView()
     private let cardsGridStack = NSStackView()
     private let activityCard = SubtleCardView()
@@ -234,18 +463,44 @@ public final class PopoverContentViewController: NSViewController {
     private let quickDropActionRow = InteractiveQuickDropRowView()
     private let footerStatusLabel = NSTextField(labelWithString: "BatteryMonitor")
 
-    private let settingsContainer = NSStackView()
-    private let managedDevicesStack = NSStackView()
-    private let layoutStack = NSStackView()
-    private let glassSlider = NSSlider()
-    private let glassValueLabel = NSTextField(labelWithString: "65%")
-    private let quickDropSwitch = NSSwitch()
-    private let shareTargetsStack = NSStackView()
+    // Page 2: Settings Root (Compact Control Center menu + General switches)
+    private let settingsRootContainer = NSStackView()
+    private let devicesNavRow = SettingsNavRowView(
+        symbolName: "dot.radiowaves.left.and.right",
+        title: "设备管理",
+        accentColor: .controlAccentColor
+    )
+    private let appearanceNavRow = SettingsNavRowView(
+        symbolName: "sparkles",
+        title: "菜单栏与外观",
+        accentColor: .systemIndigo
+    )
+    private let quickDropNavRow = SettingsNavRowView(
+        symbolName: "paperplane.fill",
+        title: "隔空快传",
+        accentColor: .systemTeal
+    )
     private let loginSwitch = NSSwitch()
     private let loginHintLabel = NSTextField(labelWithString: "")
     private let lowBatterySwitch = NSSwitch()
     private let widgetSyncSwitch = NSSwitch()
 
+    // Page 3: Subpage — Device Management
+    private let devicesSettingsContainer = NSStackView()
+    private let managedDevicesStack = NSStackView()
+
+    // Page 4: Subpage — Menu Bar & Appearance
+    private let appearanceSettingsContainer = NSStackView()
+    private let layoutStack = NSStackView()
+    private let glassSlider = NSSlider()
+    private let glassValueLabel = NSTextField(labelWithString: "65%")
+
+    // Page 5: Subpage — Quick Drop
+    private let quickDropSettingsContainer = NSStackView()
+    private let quickDropSwitch = NSSwitch()
+    private let shareTargetsStack = NSStackView()
+
+    private var dynamicGlassButtons: [GlassActionButton] = []
     private var switchToDeviceID: [ObjectIdentifier: String] = [:]
     private var removeButtonToDeviceID: [ObjectIdentifier: String] = [:]
     private var layoutButtonToLayout: [ObjectIdentifier: MenuBarLayout] = [:]
@@ -272,6 +527,7 @@ public final class PopoverContentViewController: NSViewController {
         onOpenShareHostApp: ((ShareTargetID) -> Void)? = nil
     ) {
         self.store = store
+        self.glassButtonsEnabled = store.liquidGlassIntensity > 0.005
         self.onRefresh = onRefresh
         self.onToggleLoginItem = onToggleLoginItem
         self.loginItemStatus = loginItemStatus
@@ -283,6 +539,24 @@ public final class PopoverContentViewController: NSViewController {
         super.init(nibName: nil, bundle: nil)
     }
 
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    // MARK: - Testing Hooks
+
+    internal var currentPageTitleForTesting: String {
+        currentPage.title
+    }
+
+    internal var isHeaderUsingNativeGlassButtonsForTesting: Bool {
+        settingsButton.isUsingNativeGlassBezelForTesting && refreshButton.isUsingNativeGlassBezelForTesting
+    }
+
+    internal var isQuitButtonUsingNativeGlassForTesting: Bool {
+        dashboardQuitButton.isUsingNativeGlassBezelForTesting && settingsQuitButton.isUsingNativeGlassBezelForTesting
+    }
+
     internal func triggerQuickDropPickerForTesting() {
         onPickFilesForQuickDrop?()
     }
@@ -292,9 +566,7 @@ public final class PopoverContentViewController: NSViewController {
         handleGlassSliderChanged(glassSlider)
     }
 
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
+    // MARK: - Lifecycle
 
     public override func loadView() {
         let container = NSView(frame: NSRect(x: 0, y: 0, width: Self.preferredWidth, height: 260))
@@ -316,25 +588,109 @@ public final class PopoverContentViewController: NSViewController {
         ])
 
         buildHeader()
-        rootStack.addArrangedSubview(dashboardContainer)
-        rootStack.addArrangedSubview(settingsContainer)
+
+        for pageView in allPageContainers {
+            pageView.wantsLayer = true
+            rootStack.addArrangedSubview(pageView)
+        }
+
         buildDashboardContainer()
-        buildSettingsContainer()
+        buildSettingsRootContainer()
+        buildDevicesSettingsContainer()
+        buildAppearanceSettingsContainer()
+        buildQuickDropSettingsContainer()
 
         applyPageVisibility()
+        applyGlassButtonStyles()
         reloadData()
     }
 
-    public func showDashboard() {
-        currentPage = .dashboard
-        applyPageVisibility()
-        reloadData()
+    // MARK: - Navigation API
+
+    public func showDashboard(animated: Bool = true) {
+        navigate(to: .dashboard, animated: animated)
     }
 
-    public func showSettings() {
-        currentPage = .settings
+    public func showSettings(animated: Bool = true) {
+        navigate(to: .settingsRoot, animated: animated)
+    }
+
+    public func showDevicesSettings(animated: Bool = true) {
+        navigate(to: .settingsDevices, animated: animated)
+    }
+
+    public func showAppearanceSettings(animated: Bool = true) {
+        navigate(to: .settingsAppearance, animated: animated)
+    }
+
+    public func showQuickDropSettings(animated: Bool = true) {
+        navigate(to: .settingsQuickDrop, animated: animated)
+    }
+
+    public func navigateBack(animated: Bool = true) {
+        switch currentPage {
+        case .dashboard:
+            return
+        case .settingsRoot:
+            navigate(to: .dashboard, animated: animated)
+        case .settingsDevices, .settingsAppearance, .settingsQuickDrop:
+            navigate(to: .settingsRoot, animated: animated)
+        }
+    }
+
+    private func navigate(to targetPage: Page, animated: Bool) {
+        let oldPage = currentPage
+        guard targetPage != oldPage else {
+            applyPageVisibility()
+            reloadData()
+            return
+        }
+
+        let direction: PageTransitionDirection
+        if !animated || !isPopoverVisible {
+            direction = .none
+        } else if targetPage.depth > oldPage.depth {
+            direction = .forward
+        } else if targetPage.depth < oldPage.depth {
+            direction = .backward
+        } else {
+            direction = .forward
+        }
+
+        AppleSpringMotion.clearPageAnimations(on: allPageContainers + [titleLabel])
+        currentPage = targetPage
         applyPageVisibility()
-        reloadData()
+        rebuildAllContent()
+        view.layoutSubtreeIfNeeded()
+
+        if let onPageTransition {
+            onPageTransition(direction)
+        } else {
+            onPreferredSizeChanged?()
+        }
+
+        if direction != .none {
+            AppleSpringMotion.animatePageEntrance(
+                view: container(for: targetPage),
+                titleView: titleLabel,
+                direction: direction
+            )
+        }
+    }
+
+    // MARK: - Live Appearance & Data API
+
+    /// Updates native `.glass` button styling live in O(1) without rebuilding views during slider drag.
+    public func setLiquidGlassIntensity(_ intensity: Double) {
+        let clamped = min(1.0, max(0.0, intensity))
+        updateGlassValueLabel(for: clamped)
+        appearanceNavRow.setSummary(formatAppearanceSummary(intensity: clamped))
+
+        let shouldUseGlass = clamped > 0.005
+        if glassButtonsEnabled != shouldUseGlass {
+            glassButtonsEnabled = shouldUseGlass
+            applyGlassButtonStyles()
+        }
     }
 
     public func setDeviceMenuBarVisibility(deviceID: String, visible: Bool) {
@@ -352,6 +708,11 @@ public final class PopoverContentViewController: NSViewController {
         for gauge in gaugesByDeviceID.values {
             gauge.setAnimationsActive(visible)
         }
+        if visible {
+            applyGlassButtonStyles()
+        } else {
+            AppleSpringMotion.clearPageAnimations(on: allPageContainers + [titleLabel])
+        }
     }
 
     public func playBatterySwapAnimation(deviceID: String, from oldLevel: Int, to newLevel: Int) {
@@ -359,9 +720,7 @@ public final class PopoverContentViewController: NSViewController {
     }
 
     public func reloadData() {
-        let allDevices = store.devices
-        rebuildDashboard(devices: allDevices)
-        rebuildSettings(devices: allDevices)
+        rebuildAllContent()
         view.layoutSubtreeIfNeeded()
         onPreferredSizeChanged?()
     }
@@ -373,41 +732,42 @@ public final class PopoverContentViewController: NSViewController {
 
     // MARK: - Build Static Chrome
 
+    private var allPageContainers: [NSView] {
+        [
+            dashboardContainer,
+            settingsRootContainer,
+            devicesSettingsContainer,
+            appearanceSettingsContainer,
+            quickDropSettingsContainer,
+        ]
+    }
+
+    private func container(for page: Page) -> NSView {
+        switch page {
+        case .dashboard: return dashboardContainer
+        case .settingsRoot: return settingsRootContainer
+        case .settingsDevices: return devicesSettingsContainer
+        case .settingsAppearance: return appearanceSettingsContainer
+        case .settingsQuickDrop: return quickDropSettingsContainer
+        }
+    }
+
     private func buildHeader() {
         let headerRow = NSStackView()
         headerRow.orientation = .horizontal
         headerRow.alignment = .centerY
-        headerRow.spacing = 6
+        headerRow.spacing = 7
         headerRow.translatesAutoresizingMaskIntoConstraints = false
 
-        backButton.bezelStyle = .inline
-        backButton.isBordered = false
-        backButton.image = NSImage(systemSymbolName: "chevron.left", accessibilityDescription: "返回")
-        backButton.contentTintColor = .secondaryLabelColor
-        backButton.target = self
-        backButton.action = #selector(handleBackClicked)
-
+        titleLabel.wantsLayer = true
         titleLabel.font = .systemFont(ofSize: 13.5, weight: .semibold)
         titleLabel.textColor = .labelColor
 
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        refreshButton.bezelStyle = .inline
-        refreshButton.isBordered = false
-        refreshButton.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: "刷新")
-        refreshButton.contentTintColor = .secondaryLabelColor
         refreshButton.toolTip = "立即刷新"
-        refreshButton.target = self
-        refreshButton.action = #selector(handleRefreshClicked)
-
-        settingsButton.bezelStyle = .inline
-        settingsButton.isBordered = false
-        settingsButton.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: "设置")
-        settingsButton.contentTintColor = .secondaryLabelColor
-        settingsButton.toolTip = "设备与设置"
-        settingsButton.target = self
-        settingsButton.action = #selector(handleSettingsClicked)
+        settingsButton.toolTip = "设置"
 
         headerRow.addArrangedSubview(backButton)
         headerRow.addArrangedSubview(titleLabel)
@@ -416,7 +776,10 @@ public final class PopoverContentViewController: NSViewController {
         headerRow.addArrangedSubview(settingsButton)
 
         rootStack.addArrangedSubview(headerRow)
-        headerRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
+        NSLayoutConstraint.activate([
+            headerRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
+            headerRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 26),
+        ])
     }
 
     private func buildDashboardContainer() {
@@ -502,11 +865,9 @@ public final class PopoverContentViewController: NSViewController {
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        let quitBtn = makeMinimalTextButton(title: "退出", action: #selector(handleQuitClicked))
-
         footerRow.addArrangedSubview(footerStatusLabel)
         footerRow.addArrangedSubview(spacer)
-        footerRow.addArrangedSubview(quitBtn)
+        footerRow.addArrangedSubview(dashboardQuitButton)
 
         quickDropActionRow.onClick = { [weak self] in
             self?.onPickFilesForQuickDrop?()
@@ -529,88 +890,217 @@ public final class PopoverContentViewController: NSViewController {
         ])
     }
 
-    private func buildSettingsContainer() {
-        settingsContainer.orientation = .vertical
-        settingsContainer.alignment = .leading
-        settingsContainer.spacing = 10
-        settingsContainer.translatesAutoresizingMaskIntoConstraints = false
+    private func buildSettingsRootContainer() {
+        settingsRootContainer.orientation = .vertical
+        settingsRootContainer.alignment = .leading
+        settingsRootContainer.spacing = 9
+        settingsRootContainer.translatesAutoresizingMaskIntoConstraints = false
 
-        // 1. Multi-device management
-        settingsContainer.addArrangedSubview(makeSectionHeader("设备管理"))
-        managedDevicesStack.orientation = .vertical
-        managedDevicesStack.alignment = .leading
-        managedDevicesStack.spacing = 6
-        managedDevicesStack.translatesAutoresizingMaskIntoConstraints = false
-        settingsContainer.addArrangedSubview(managedDevicesStack)
-        settingsContainer.addArrangedSubview(makeSeparator())
+        // 1. Control Center Drill-Down Module Cards
+        let navGroup = NSStackView(views: [devicesNavRow, appearanceNavRow, quickDropNavRow])
+        navGroup.orientation = .vertical
+        navGroup.alignment = .leading
+        navGroup.spacing = 6
+        navGroup.translatesAutoresizingMaskIntoConstraints = false
 
-        // 2. Menu bar layout
-        settingsContainer.addArrangedSubview(makeSectionHeader("菜单栏样式"))
-        layoutStack.orientation = .vertical
-        layoutStack.alignment = .leading
-        layoutStack.spacing = 4
-        layoutStack.translatesAutoresizingMaskIntoConstraints = false
-        settingsContainer.addArrangedSubview(layoutStack)
-        settingsContainer.addArrangedSubview(makeSeparator())
+        devicesNavRow.onClick = { [weak self] in
+            self?.showDevicesSettings()
+        }
+        appearanceNavRow.onClick = { [weak self] in
+            self?.showAppearanceSettings()
+        }
+        quickDropNavRow.onClick = { [weak self] in
+            self?.showQuickDropSettings()
+        }
 
-        // 3. Appearance: Liquid Glass intensity slider
-        settingsContainer.addArrangedSubview(makeSectionHeader("外观"))
-        let glassCard = makeGlassIntensityCard()
-        settingsContainer.addArrangedSubview(glassCard)
-        settingsContainer.addArrangedSubview(makeSeparator())
+        // 2. Grouped General Toggles Card
+        let generalHeader = makeSectionHeader("通用")
 
-        // 4. General toggles
-        settingsContainer.addArrangedSubview(makeSectionHeader("通用"))
+        let generalCard = SubtleCardView()
+        let generalStack = NSStackView()
+        generalStack.orientation = .vertical
+        generalStack.alignment = .leading
+        generalStack.spacing = 7
+        generalStack.translatesAutoresizingMaskIntoConstraints = false
 
         loginSwitch.controlSize = .mini
         loginSwitch.target = self
         loginSwitch.action = #selector(handleLoginSwitchChanged)
-        settingsContainer.addArrangedSubview(makeSwitchRow(label: "登录时启动", toggle: loginSwitch))
+        let loginRow = makeCardSwitchRow(label: "登录时启动", toggle: loginSwitch)
 
-        loginHintLabel.font = .systemFont(ofSize: 10, weight: .regular)
+        loginHintLabel.font = .systemFont(ofSize: 9.5, weight: .regular)
         loginHintLabel.textColor = .tertiaryLabelColor
         loginHintLabel.lineBreakMode = .byWordWrapping
         loginHintLabel.maximumNumberOfLines = 2
         loginHintLabel.isHidden = true
-        settingsContainer.addArrangedSubview(loginHintLabel)
 
         lowBatterySwitch.controlSize = .mini
         lowBatterySwitch.target = self
         lowBatterySwitch.action = #selector(handleLowBatterySwitchChanged)
-        settingsContainer.addArrangedSubview(makeSwitchRow(label: "低电量提醒 (20% / 10% / 5%)", toggle: lowBatterySwitch))
+        let lowBatteryRow = makeCardSwitchRow(label: "低电量提醒 (20% / 10% / 5%)", toggle: lowBatterySwitch)
 
         widgetSyncSwitch.controlSize = .mini
         widgetSyncSwitch.target = self
         widgetSyncSwitch.action = #selector(handleWidgetSyncSwitchChanged)
-        settingsContainer.addArrangedSubview(makeSwitchRow(label: "同步到 macOS 电池小组件", toggle: widgetSyncSwitch))
+        let widgetSyncRow = makeCardSwitchRow(label: "同步到 macOS 电池小组件", toggle: widgetSyncSwitch)
 
-        settingsContainer.addArrangedSubview(makeSeparator())
+        let div1 = makeInlineDivider()
+        let div2 = makeInlineDivider()
 
-        // 5. Cross-Device Quick Drop settings
-        settingsContainer.addArrangedSubview(makeSectionHeader("隔空快传"))
+        generalStack.addArrangedSubview(loginRow)
+        generalStack.addArrangedSubview(loginHintLabel)
+        generalStack.addArrangedSubview(div1)
+        generalStack.addArrangedSubview(lowBatteryRow)
+        generalStack.addArrangedSubview(div2)
+        generalStack.addArrangedSubview(widgetSyncRow)
 
+        generalCard.addSubview(generalStack)
+        NSLayoutConstraint.activate([
+            generalStack.topAnchor.constraint(equalTo: generalCard.topAnchor, constant: 8),
+            generalStack.bottomAnchor.constraint(equalTo: generalCard.bottomAnchor, constant: -8),
+            generalStack.leadingAnchor.constraint(equalTo: generalCard.leadingAnchor, constant: 10),
+            generalStack.trailingAnchor.constraint(equalTo: generalCard.trailingAnchor, constant: -10),
+            loginRow.widthAnchor.constraint(equalTo: generalStack.widthAnchor),
+            loginHintLabel.widthAnchor.constraint(equalTo: generalStack.widthAnchor),
+            div1.widthAnchor.constraint(equalTo: generalStack.widthAnchor),
+            lowBatteryRow.widthAnchor.constraint(equalTo: generalStack.widthAnchor),
+            div2.widthAnchor.constraint(equalTo: generalStack.widthAnchor),
+            widgetSyncRow.widthAnchor.constraint(equalTo: generalStack.widthAnchor),
+        ])
+
+        // 3. Footer Quit Action Pill
+        let quitRow = NSStackView()
+        quitRow.orientation = .horizontal
+        quitRow.alignment = .centerY
+        quitRow.translatesAutoresizingMaskIntoConstraints = false
+
+        let leftSpacer = NSView()
+        leftSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let rightSpacer = NSView()
+        rightSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        quitRow.addArrangedSubview(leftSpacer)
+        quitRow.addArrangedSubview(settingsQuitButton)
+        quitRow.addArrangedSubview(rightSpacer)
+
+        settingsRootContainer.addArrangedSubview(navGroup)
+        settingsRootContainer.addArrangedSubview(generalHeader)
+        settingsRootContainer.addArrangedSubview(generalCard)
+        settingsRootContainer.addArrangedSubview(quitRow)
+        settingsRootContainer.setCustomSpacing(5, after: generalHeader)
+
+        NSLayoutConstraint.activate([
+            settingsRootContainer.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
+            navGroup.widthAnchor.constraint(equalTo: settingsRootContainer.widthAnchor),
+            devicesNavRow.widthAnchor.constraint(equalTo: navGroup.widthAnchor),
+            appearanceNavRow.widthAnchor.constraint(equalTo: navGroup.widthAnchor),
+            quickDropNavRow.widthAnchor.constraint(equalTo: navGroup.widthAnchor),
+            generalCard.widthAnchor.constraint(equalTo: settingsRootContainer.widthAnchor),
+            quitRow.widthAnchor.constraint(equalTo: settingsRootContainer.widthAnchor),
+            leftSpacer.widthAnchor.constraint(equalTo: rightSpacer.widthAnchor),
+        ])
+    }
+
+    private func buildDevicesSettingsContainer() {
+        devicesSettingsContainer.orientation = .vertical
+        devicesSettingsContainer.alignment = .leading
+        devicesSettingsContainer.spacing = 8
+        devicesSettingsContainer.translatesAutoresizingMaskIntoConstraints = false
+
+        managedDevicesStack.orientation = .vertical
+        managedDevicesStack.alignment = .leading
+        managedDevicesStack.spacing = 6
+        managedDevicesStack.translatesAutoresizingMaskIntoConstraints = false
+
+        let footnote = NSTextField(wrappingLabelWithString: "关闭菜单栏开关后仍可在面板内查看实时电量。")
+        footnote.font = .systemFont(ofSize: 9.5, weight: .regular)
+        footnote.textColor = .tertiaryLabelColor
+        footnote.translatesAutoresizingMaskIntoConstraints = false
+
+        devicesSettingsContainer.addArrangedSubview(managedDevicesStack)
+        devicesSettingsContainer.addArrangedSubview(footnote)
+
+        NSLayoutConstraint.activate([
+            devicesSettingsContainer.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
+            managedDevicesStack.widthAnchor.constraint(equalTo: devicesSettingsContainer.widthAnchor),
+            footnote.widthAnchor.constraint(equalTo: devicesSettingsContainer.widthAnchor),
+        ])
+    }
+
+    private func buildAppearanceSettingsContainer() {
+        appearanceSettingsContainer.orientation = .vertical
+        appearanceSettingsContainer.alignment = .leading
+        appearanceSettingsContainer.spacing = 9
+        appearanceSettingsContainer.translatesAutoresizingMaskIntoConstraints = false
+
+        // 1. Appearance: Liquid Glass intensity slider at the top for live wallpaper preview
+        let appearanceHeader = makeSectionHeader("外观")
+        let glassCard = makeGlassIntensityCard()
+
+        // 2. Menu Bar Style inside a clean grouped card
+        let layoutHeader = makeSectionHeader("菜单栏样式")
+        let layoutCard = SubtleCardView()
+
+        layoutStack.orientation = .vertical
+        layoutStack.alignment = .leading
+        layoutStack.spacing = 6
+        layoutStack.translatesAutoresizingMaskIntoConstraints = false
+        layoutCard.addSubview(layoutStack)
+
+        NSLayoutConstraint.activate([
+            layoutStack.topAnchor.constraint(equalTo: layoutCard.topAnchor, constant: 8),
+            layoutStack.bottomAnchor.constraint(equalTo: layoutCard.bottomAnchor, constant: -8),
+            layoutStack.leadingAnchor.constraint(equalTo: layoutCard.leadingAnchor, constant: 10),
+            layoutStack.trailingAnchor.constraint(equalTo: layoutCard.trailingAnchor, constant: -10),
+        ])
+
+        appearanceSettingsContainer.addArrangedSubview(appearanceHeader)
+        appearanceSettingsContainer.addArrangedSubview(glassCard)
+        appearanceSettingsContainer.addArrangedSubview(layoutHeader)
+        appearanceSettingsContainer.addArrangedSubview(layoutCard)
+
+        appearanceSettingsContainer.setCustomSpacing(5, after: appearanceHeader)
+        appearanceSettingsContainer.setCustomSpacing(5, after: layoutHeader)
+
+        NSLayoutConstraint.activate([
+            appearanceSettingsContainer.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
+            glassCard.widthAnchor.constraint(equalTo: appearanceSettingsContainer.widthAnchor),
+            layoutCard.widthAnchor.constraint(equalTo: appearanceSettingsContainer.widthAnchor),
+        ])
+    }
+
+    private func buildQuickDropSettingsContainer() {
+        quickDropSettingsContainer.orientation = .vertical
+        quickDropSettingsContainer.alignment = .leading
+        quickDropSettingsContainer.spacing = 8
+        quickDropSettingsContainer.translatesAutoresizingMaskIntoConstraints = false
+
+        let masterCard = SubtleCardView()
         quickDropSwitch.controlSize = .mini
         quickDropSwitch.target = self
         quickDropSwitch.action = #selector(handleQuickDropSwitchChanged)
-        settingsContainer.addArrangedSubview(makeSwitchRow(label: "菜单栏拖拽与快传", toggle: quickDropSwitch))
+        let masterRow = makeCardSwitchRow(label: "菜单栏拖拽与快传", toggle: quickDropSwitch)
+        masterCard.addSubview(masterRow)
+
+        NSLayoutConstraint.activate([
+            masterRow.topAnchor.constraint(equalTo: masterCard.topAnchor, constant: 8),
+            masterRow.bottomAnchor.constraint(equalTo: masterCard.bottomAnchor, constant: -8),
+            masterRow.leadingAnchor.constraint(equalTo: masterCard.leadingAnchor, constant: 10),
+            masterRow.trailingAnchor.constraint(equalTo: masterCard.trailingAnchor, constant: -10),
+        ])
 
         shareTargetsStack.orientation = .vertical
         shareTargetsStack.alignment = .leading
         shareTargetsStack.spacing = 6
         shareTargetsStack.translatesAutoresizingMaskIntoConstraints = false
-        settingsContainer.addArrangedSubview(shareTargetsStack)
 
-        settingsContainer.addArrangedSubview(makeSeparator())
-
-        let quitBtn = makeMinimalTextButton(title: "退出 BatteryMonitor", action: #selector(handleQuitClicked))
-        settingsContainer.addArrangedSubview(quitBtn)
+        quickDropSettingsContainer.addArrangedSubview(masterCard)
+        quickDropSettingsContainer.addArrangedSubview(shareTargetsStack)
 
         NSLayoutConstraint.activate([
-            settingsContainer.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
-            managedDevicesStack.widthAnchor.constraint(equalTo: settingsContainer.widthAnchor),
-            layoutStack.widthAnchor.constraint(equalTo: settingsContainer.widthAnchor),
-            glassCard.widthAnchor.constraint(equalTo: settingsContainer.widthAnchor),
-            shareTargetsStack.widthAnchor.constraint(equalTo: settingsContainer.widthAnchor),
+            quickDropSettingsContainer.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
+            masterCard.widthAnchor.constraint(equalTo: quickDropSettingsContainer.widthAnchor),
+            shareTargetsStack.widthAnchor.constraint(equalTo: quickDropSettingsContainer.widthAnchor),
         ])
     }
 
@@ -679,8 +1169,8 @@ public final class PopoverContentViewController: NSViewController {
 
         card.addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 8),
-            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -7),
+            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 9),
+            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -8),
             stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
             stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
             topRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
@@ -696,7 +1186,33 @@ public final class PopoverContentViewController: NSViewController {
         glassValueLabel.stringValue = pct == 0 ? "经典磨砂" : "\(pct)%"
     }
 
+    private func formatAppearanceSummary(intensity: Double) -> String {
+        let pct = Int(round(min(1.0, max(0.0, intensity)) * 100))
+        if pct == 0 {
+            return "经典磨砂"
+        }
+        return LiquidGlassSurfaceView.supportsNativeLiquidGlass ? "液态玻璃 \(pct)%" : "通透 \(pct)%"
+    }
+
+    private func applyGlassButtonStyles() {
+        let enabled = glassButtonsEnabled
+        backButton.setGlassEnabled(enabled)
+        refreshButton.setGlassEnabled(enabled)
+        settingsButton.setGlassEnabled(enabled)
+        dashboardQuitButton.setGlassEnabled(enabled)
+        settingsQuitButton.setGlassEnabled(enabled)
+        for btn in dynamicGlassButtons {
+            btn.setGlassEnabled(enabled)
+        }
+    }
+
     // MARK: - Dynamic Rebuild
+
+    private func rebuildAllContent() {
+        let allDevices = store.devices
+        rebuildDashboard(devices: allDevices)
+        rebuildSettings(devices: allDevices)
+    }
 
     private func rebuildDashboard(devices: [DeviceSnapshot]) {
         clearStack(cardsGridStack)
@@ -780,17 +1296,50 @@ public final class PopoverContentViewController: NSViewController {
         clearStack(managedDevicesStack)
         clearStack(layoutStack)
         clearStack(shareTargetsStack)
+        dynamicGlassButtons.removeAll()
         switchToDeviceID.removeAll()
         removeButtonToDeviceID.removeAll()
         layoutButtonToLayout.removeAll()
         switchToShareTarget.removeAll()
         openAppButtonToShareTarget.removeAll()
 
+        // Settings Root live summaries
+        devicesNavRow.setSummary(devices.isEmpty ? "无设备" : "\(devices.count) 台设备")
+        appearanceNavRow.setSummary(formatAppearanceSummary(intensity: store.liquidGlassIntensity))
+        if !store.quickDropEnabled {
+            quickDropNavRow.setSummary("已关闭")
+        } else {
+            var installedCount = 0
+            var readyCount = 0
+            for target in ShareTargetID.allCases where store.isShareTargetEnabled(target) {
+                let avail = shareTargetAvailability(target)
+                if avail != .notInstalled {
+                    installedCount += 1
+                    if avail == .ready {
+                        readyCount += 1
+                    }
+                }
+            }
+            quickDropNavRow.setSummary(installedCount > 0 ? "已开启 · \(readyCount)/\(installedCount)" : "已开启")
+        }
+
+        // Subpage 1: Devices
         if devices.isEmpty {
+            let emptyCard = SubtleCardView()
             let empty = NSTextField(labelWithString: "插入 2.4G 接收器后自动发现设备")
             empty.font = .systemFont(ofSize: 11, weight: .regular)
             empty.textColor = .secondaryLabelColor
-            managedDevicesStack.addArrangedSubview(empty)
+            empty.alignment = .center
+            empty.translatesAutoresizingMaskIntoConstraints = false
+            emptyCard.addSubview(empty)
+            NSLayoutConstraint.activate([
+                empty.topAnchor.constraint(equalTo: emptyCard.topAnchor, constant: 14),
+                empty.bottomAnchor.constraint(equalTo: emptyCard.bottomAnchor, constant: -14),
+                empty.leadingAnchor.constraint(equalTo: emptyCard.leadingAnchor, constant: 10),
+                empty.trailingAnchor.constraint(equalTo: emptyCard.trailingAnchor, constant: -10),
+            ])
+            managedDevicesStack.addArrangedSubview(emptyCard)
+            emptyCard.widthAnchor.constraint(equalTo: managedDevicesStack.widthAnchor).isActive = true
         } else {
             for device in devices {
                 let row = makeManagedDeviceRow(for: device)
@@ -799,6 +1348,7 @@ public final class PopoverContentViewController: NSViewController {
             }
         }
 
+        // Subpage 2: Menu Bar & Appearance
         let currentLayout = store.layout
         for layout in MenuBarLayout.allCases {
             let btn = NSButton(
@@ -815,6 +1365,7 @@ public final class PopoverContentViewController: NSViewController {
         glassSlider.doubleValue = store.liquidGlassIntensity
         updateGlassValueLabel(for: store.liquidGlassIntensity)
 
+        // General switches on Settings Root
         let loginState = loginItemStatus()
         loginSwitch.state = loginState.enabled ? .on : .off
         if let hint = loginState.hint, !hint.isEmpty {
@@ -826,8 +1377,9 @@ public final class PopoverContentViewController: NSViewController {
 
         lowBatterySwitch.state = store.lowBatteryAlertsEnabled ? .on : .off
         widgetSyncSwitch.state = store.syncToMacOSBatteryWidget ? .on : .off
-        quickDropSwitch.state = store.quickDropEnabled ? .on : .off
 
+        // Subpage 3: Quick Drop targets
+        quickDropSwitch.state = store.quickDropEnabled ? .on : .off
         shareTargetsStack.isHidden = !store.quickDropEnabled
         if store.quickDropEnabled {
             for target in ShareTargetID.nativeTargets {
@@ -973,25 +1525,31 @@ public final class PopoverContentViewController: NSViewController {
         row.addArrangedSubview(spacer)
 
         if availability == .extensionDisabled {
-            let enableBtn = NSButton()
-            enableBtn.bezelStyle = .inline
-            enableBtn.isBordered = false
-            enableBtn.title = "去开启"
-            enableBtn.font = .systemFont(ofSize: 10.5, weight: .medium)
-            enableBtn.contentTintColor = .controlAccentColor
-            enableBtn.target = self
-            enableBtn.action = #selector(handleOpenSharingSettingsClicked)
+            let enableBtn = GlassActionButton(
+                title: "去开启",
+                controlSize: .small,
+                fontSize: 10.5,
+                weight: .medium,
+                isAccent: true,
+                glassEnabled: glassButtonsEnabled,
+                target: self,
+                action: #selector(handleOpenSharingSettingsClicked)
+            )
+            dynamicGlassButtons.append(enableBtn)
             row.addArrangedSubview(enableBtn)
         } else if (availability == .appNotRunning || availability == .deviceNotConnected),
                   onOpenShareHostApp != nil {
-            let openBtn = NSButton()
-            openBtn.bezelStyle = .inline
-            openBtn.isBordered = false
-            openBtn.title = "打开"
-            openBtn.font = .systemFont(ofSize: 10.5, weight: .medium)
-            openBtn.contentTintColor = .controlAccentColor
-            openBtn.target = self
-            openBtn.action = #selector(handleOpenShareHostAppClicked(_:))
+            let openBtn = GlassActionButton(
+                title: "打开",
+                controlSize: .small,
+                fontSize: 10.5,
+                weight: .medium,
+                isAccent: true,
+                glassEnabled: glassButtonsEnabled,
+                target: self,
+                action: #selector(handleOpenShareHostAppClicked(_:))
+            )
+            dynamicGlassButtons.append(openBtn)
             openAppButtonToShareTarget[ObjectIdentifier(openBtn)] = target
             row.addArrangedSubview(openBtn)
         }
@@ -1007,10 +1565,10 @@ public final class PopoverContentViewController: NSViewController {
 
         card.addSubview(row)
         NSLayoutConstraint.activate([
-            row.topAnchor.constraint(equalTo: card.topAnchor, constant: 5),
-            row.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -5),
-            row.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 8),
-            row.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -8),
+            row.topAnchor.constraint(equalTo: card.topAnchor, constant: 6),
+            row.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -6),
+            row.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 9),
+            row.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -9),
         ])
         return card
     }
@@ -1145,14 +1703,17 @@ public final class PopoverContentViewController: NSViewController {
         row.addArrangedSubview(spacer)
 
         if snapshot.state == .disconnected {
-            let removeBtn = NSButton()
-            removeBtn.bezelStyle = .inline
-            removeBtn.isBordered = false
-            removeBtn.title = "移除"
-            removeBtn.font = .systemFont(ofSize: 10.5, weight: .regular)
-            removeBtn.contentTintColor = .secondaryLabelColor
-            removeBtn.target = self
-            removeBtn.action = #selector(handleRemoveDeviceClicked(_:))
+            let removeBtn = GlassActionButton(
+                title: "移除",
+                controlSize: .small,
+                fontSize: 10.5,
+                weight: .regular,
+                isAccent: false,
+                glassEnabled: glassButtonsEnabled,
+                target: self,
+                action: #selector(handleRemoveDeviceClicked(_:))
+            )
+            dynamicGlassButtons.append(removeBtn)
             removeButtonToDeviceID[ObjectIdentifier(removeBtn)] = snapshot.descriptor.id
             row.addArrangedSubview(removeBtn)
         }
@@ -1173,10 +1734,10 @@ public final class PopoverContentViewController: NSViewController {
 
         card.addSubview(row)
         NSLayoutConstraint.activate([
-            row.topAnchor.constraint(equalTo: card.topAnchor, constant: 6),
-            row.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -6),
-            row.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 8),
-            row.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -8),
+            row.topAnchor.constraint(equalTo: card.topAnchor, constant: 7),
+            row.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -7),
+            row.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 9),
+            row.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -9),
         ])
         return card
     }
@@ -1185,12 +1746,16 @@ public final class PopoverContentViewController: NSViewController {
 
     private func applyPageVisibility() {
         let isDashboard = (currentPage == .dashboard)
-        titleLabel.stringValue = isDashboard ? "Peripherals" : "设备与设置"
+        titleLabel.stringValue = currentPage.title
         backButton.isHidden = isDashboard
         refreshButton.isHidden = !isDashboard
         settingsButton.isHidden = !isDashboard
-        dashboardContainer.isHidden = !isDashboard
-        settingsContainer.isHidden = isDashboard
+
+        dashboardContainer.isHidden = (currentPage != .dashboard)
+        settingsRootContainer.isHidden = (currentPage != .settingsRoot)
+        devicesSettingsContainer.isHidden = (currentPage != .settingsDevices)
+        appearanceSettingsContainer.isHidden = (currentPage != .settingsAppearance)
+        quickDropSettingsContainer.isHidden = (currentPage != .settingsQuickDrop)
     }
 
     private func makeSectionHeader(_ text: String) -> NSTextField {
@@ -1226,7 +1791,7 @@ public final class PopoverContentViewController: NSViewController {
         return row
     }
 
-    private func makeSwitchRow(label: String, toggle: NSSwitch) -> NSView {
+    private func makeCardSwitchRow(label: String, toggle: NSSwitch) -> NSView {
         let row = NSStackView()
         row.orientation = .horizontal
         row.alignment = .centerY
@@ -1243,16 +1808,14 @@ public final class PopoverContentViewController: NSViewController {
         row.addArrangedSubview(tf)
         row.addArrangedSubview(spacer)
         row.addArrangedSubview(toggle)
-        row.widthAnchor.constraint(equalToConstant: Self.preferredWidth - 28).isActive = true
         return row
     }
 
-    private func makeMinimalTextButton(title: String, action: Selector) -> NSButton {
-        let btn = NSButton(title: title, target: self, action: action)
-        btn.isBordered = false
-        btn.font = .systemFont(ofSize: 11, weight: .regular)
-        btn.contentTintColor = .secondaryLabelColor
-        return btn
+    private func makeInlineDivider() -> NSBox {
+        let box = NSBox()
+        box.boxType = .separator
+        box.translatesAutoresizingMaskIntoConstraints = false
+        return box
     }
 
     private func makeSeparator() -> NSBox {
@@ -1290,7 +1853,7 @@ public final class PopoverContentViewController: NSViewController {
     }
 
     @objc private func handleBackClicked() {
-        showDashboard()
+        navigateBack()
     }
 
     @objc private func handleQuitClicked() {
@@ -1305,8 +1868,8 @@ public final class PopoverContentViewController: NSViewController {
 
     @objc private func handleGlassSliderChanged(_ sender: NSSlider) {
         let value = min(1.0, max(0.0, sender.doubleValue))
-        updateGlassValueLabel(for: value)
         // Live 1:1 update without calling reloadData() -> silky smooth 120fps drag preview
+        setLiquidGlassIntensity(value)
         store.liquidGlassIntensity = value
     }
 
