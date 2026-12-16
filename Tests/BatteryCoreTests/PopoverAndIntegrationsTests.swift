@@ -129,7 +129,10 @@ final class PopoverAndIntegrationsTests: XCTestCase {
 
         let cards = findDeviceCards(in: vc.view)
         XCTAssertEqual(cards.count, 2)
-        XCTAssertEqual(cards[0].frame.size.width, cards[1].frame.size.width, accuracy: 0.5)
+        guard cards.count == 2 else { panel.close(); return }
+        // An odd number of backing pixels cannot be split evenly across two cards.
+        let pixelWidth = vc.view.convertFromBacking(NSSize(width: 1, height: 1)).width
+        XCTAssertEqual(cards[0].frame.width, cards[1].frame.width, accuracy: pixelWidth)
         XCTAssertEqual(cards[0].frame.size.height, cards[1].frame.size.height, accuracy: 0.5)
         XCTAssertEqual(cards[0].frame.origin.y, cards[1].frame.origin.y, accuracy: 0.5)
         panel.close()
