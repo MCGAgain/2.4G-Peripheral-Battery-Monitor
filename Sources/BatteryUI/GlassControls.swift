@@ -21,6 +21,9 @@ internal enum AppleSpringMotion {
     private static let scaleAnimationKey = "apple.spring.scale"
     private static let pageSlideAnimationKey = "apple.page.slide"
     private static let pageFadeAnimationKey = "apple.page.fade"
+    private static let bloomTransformKey = "apple.bloom.transform"
+    private static let bloomOpacityKey = "apple.bloom.opacity"
+    private static let moduleStaggerKey = "apple.bloom.stagger"
 
     static var reduceMotion: Bool {
         NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -30,13 +33,111 @@ internal enum AppleSpringMotion {
         guard abs(scale - 1.0) > 0.0001, bounds.width > 0, bounds.height > 0 else {
             return CATransform3DIdentity
         }
-        let cx = bounds.width / 2.0
-        let cy = bounds.height / 2.0
+        return pivotScaleTranslateTransform(
+            pivot: CGPoint(x: bounds.width / 2.0, y: bounds.height / 2.0),
+            scale: scale,
+            dy: 0
+        )
+    }
+
+    /// Scales and vertically shifts around an arbitrary pivot (e.g. menu bar anchor at top edge)
+    /// without ever mutating AppKit's `layer.anchorPoint`.
+    static func pivotScaleTranslateTransform(pivot: CGPoint, scale: CGFloat, dy: CGFloat) -> CATransform3D {
         var t = CATransform3DIdentity
-        t = CATransform3DTranslate(t, cx, cy, 0)
+        t = CATransform3DTranslate(t, pivot.x, pivot.y + dy, 0)
         t = CATransform3DScale(t, scale, scale, 1.0)
-        t = CATransform3DTranslate(t, -cx, -cy, 0)
+        t = CATransform3DTranslate(t, -pivot.x, -pivot.y, 0)
         return t
+    }
+
+    /// Apple macOS 27 Control Center spring bloom emerging directly from the menu bar anchor point.
+    static func animateControlCenterBloom(
+        view: NSView,
+        pivot: CGPoint,
+        staggeredModules: [NSView] = []
+    ) {
+        view.wantsLayer = true
+        guard let layer = view.layer else { return }
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.removeAnimation(forKey: bloomTransformKey)
+        layer.removeAnimation(forKey: bloomOpacityKey)
+        layer.transform = CATransform3DIdentity
+        layer.opacity = 1.0
+        CATransaction.commit()
+
+        if reduceMotion {
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = Float(0.0)
+            fade.toValue = Float(1.0)
+            fade.duration = 0.11
+            fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            fade.isRemovedOnCompletion = true
+            layer.add(fade, forKey: bloomOpacityKey)
+            return
+        }
+
+        let startTransform = pivotScaleTranslateTransform(pivot: pivot, scale: 0.85, dy: 14)
+
+        let spring = CASpringAnimation(keyPath: "transform")
+        spring.fromValue = NSValue(caTransform3D: startTransform)
+        spring.toValue = NSValue(caTransform3D: CATransform3DIdentity)
+        spring.mass = 0.72
+        spring.stiffness = 380
+        spring.damping = 23.5
+        spring.initialVelocity = 1.8
+        spring.duration = max(0.28, spring.settlingDuration)
+        spring.isRemovedOnCompletion = true
+        layer.add(spring, forKey: bloomTransformKey)
+
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = Float(0.0)
+        fade.toValue = Float(1.0)
+        fade.duration = 0.15
+        fade.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
+        fade.isRemovedOnCompletion = true
+        layer.add(fade, forKey: bloomOpacityKey)
+
+        // Subtle Control Center staggered unfurl across top-level floating modules (< 60ms total stagger)
+        let now = CACurrentMediaTime()
+        let visibleModules = staggeredModules.filter { !$0.isHidden }
+        for (index, module) in visibleModules.prefix(5).enumerated() where index > 0 {
+            module.wantsLayer = true
+            guard let mLayer = module.layer else { continue }
+            mLayer.removeAnimation(forKey: moduleStaggerKey)
+
+            let delay = CFTimeInterval(index) * 0.015
+            let slide = CASpringAnimation(keyPath: "transform.translation.y")
+            slide.fromValue = CGFloat(8.0)
+            slide.toValue = CGFloat(0.0)
+            slide.mass = 0.75
+            slide.stiffness = 360
+            slide.damping = 26
+            slide.beginTime = now + delay
+            slide.fillMode = .backwards
+            slide.duration = max(0.24, slide.settlingDuration)
+            slide.isRemovedOnCompletion = true
+            mLayer.add(slide, forKey: moduleStaggerKey)
+        }
+    }
+
+    static func clearBloomAnimations(on view: NSView, modules: [NSView] = []) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if let layer = view.layer {
+            layer.removeAnimation(forKey: bloomTransformKey)
+            layer.removeAnimation(forKey: bloomOpacityKey)
+            layer.transform = CATransform3DIdentity
+            layer.opacity = 1.0
+        }
+        for module in modules {
+            if let mLayer = module.layer {
+                mLayer.removeAnimation(forKey: moduleStaggerKey)
+                mLayer.transform = CATransform3DIdentity
+            }
+        }
+        CATransaction.commit()
     }
 
     /// Tactile elastic compression on pointer press.

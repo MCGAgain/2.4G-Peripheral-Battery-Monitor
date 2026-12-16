@@ -2,51 +2,26 @@ import AppKit
 import BatteryCore
 import QuartzCore
 
-private final class SubtleCardView: NSView {
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true
-        layer?.cornerRadius = 12
-        layer?.cornerCurve = .continuous
-        layer?.masksToBounds = true
-        layer?.borderWidth = 0.5
-        translatesAutoresizingMaskIntoConstraints = false
-    }
-
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    override var wantsUpdateLayer: Bool { true }
-
-    override func updateLayer() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(isDark ? 0.075 : 0.055).cgColor
-            layer?.borderColor = (isDark
-                ? NSColor.white.withAlphaComponent(0.13)
-                : NSColor.labelColor.withAlphaComponent(0.075)).cgColor
-        }
-    }
-}
-
-/// Interactive pill card for the Dashboard Quick Drop entry with Apple Control Center Q-弹 spring press.
-private final class InteractiveQuickDropRowView: NSView {
+/// Interactive Control Center pill card for Dashboard Quick Drop entry.
+/// Renders as a standalone interactive `NSGlassEffectView` in Liquid Glass mode, or a subtle
+/// translucent card in Classic Frosted mode, with Apple Control Center Q-弹 spring press physics.
+private final class InteractiveQuickDropRowView: AdaptiveGlassModuleView {
     var onClick: (() -> Void)?
 
     private var isHovered: Bool = false
     private var isPressed: Bool = false
     private var trackingArea: NSTrackingArea?
 
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true
-        layer?.cornerRadius = 11
-        layer?.masksToBounds = true
-        layer?.borderWidth = 0.5
-        translatesAutoresizingMaskIntoConstraints = false
+    init(initialMode: AppearanceMode, initialTransparency: Double) {
+        super.init(
+            cornerRadius: 18,
+            classicCornerRadius: 12,
+            classicShowsCardChrome: true,
+            interactiveGlass: true,
+            initialMode: initialMode,
+            initialTransparency: initialTransparency
+        )
         setupContent()
-        updateColors()
     }
 
     required init?(coder: NSCoder) {
@@ -64,19 +39,19 @@ private final class InteractiveQuickDropRowView: NSView {
         let row = NSStackView()
         row.orientation = .horizontal
         row.alignment = .centerY
-        row.spacing = 6
+        row.spacing = 7
         row.translatesAutoresizingMaskIntoConstraints = false
 
-        let iconConfig = NSImage.SymbolConfiguration(pointSize: 11.5, weight: .medium)
+        let iconConfig = NSImage.SymbolConfiguration(pointSize: 12, weight: .semibold)
         let iconImg = NSImage(systemSymbolName: "paperplane.fill", accessibilityDescription: "隔空快传")?
             .withSymbolConfiguration(iconConfig)
         iconImg?.isTemplate = true
         let iconView = NSImageView()
         iconView.image = iconImg
-        iconView.contentTintColor = .secondaryLabelColor
+        iconView.contentTintColor = .controlAccentColor
 
         let title = NSTextField(labelWithString: "隔空快传")
-        title.font = .systemFont(ofSize: 11.5, weight: .medium)
+        title.font = .systemFont(ofSize: 12, weight: .medium)
         title.textColor = .labelColor
 
         let spacer = NSView()
@@ -86,7 +61,7 @@ private final class InteractiveQuickDropRowView: NSView {
         actionHint.font = .systemFont(ofSize: 10.5, weight: .regular)
         actionHint.textColor = .secondaryLabelColor
 
-        let chevronConfig = NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold)
+        let chevronConfig = NSImage.SymbolConfiguration(pointSize: 9.5, weight: .semibold)
         let chevronImg = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?
             .withSymbolConfiguration(chevronConfig)
         chevronImg?.isTemplate = true
@@ -100,13 +75,12 @@ private final class InteractiveQuickDropRowView: NSView {
         row.addArrangedSubview(actionHint)
         row.addArrangedSubview(chevronView)
 
-        addSubview(row)
+        bodyContainer.addSubview(row)
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 34),
-            row.topAnchor.constraint(equalTo: topAnchor, constant: 6),
-            row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
-            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
-            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            heightAnchor.constraint(equalToConstant: 38),
+            row.centerYAnchor.constraint(equalTo: bodyContainer.centerYAnchor),
+            row.leadingAnchor.constraint(equalTo: bodyContainer.leadingAnchor, constant: 12),
+            row.trailingAnchor.constraint(equalTo: bodyContainer.trailingAnchor, constant: -12),
         ])
     }
 
@@ -125,39 +99,16 @@ private final class InteractiveQuickDropRowView: NSView {
         trackingArea = area
     }
 
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        updateColors()
-    }
-
-    private func updateColors() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            let alpha: CGFloat
-            if isPressed {
-                alpha = isDark ? 0.165 : 0.125
-            } else if isHovered {
-                alpha = isDark ? 0.115 : 0.09
-            } else {
-                alpha = isDark ? 0.075 : 0.055
-            }
-            layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(alpha).cgColor
-            layer?.borderColor = (isDark
-                ? NSColor.white.withAlphaComponent(isHovered ? 0.22 : 0.13)
-                : NSColor.labelColor.withAlphaComponent(isHovered ? 0.13 : 0.075)).cgColor
-        }
-    }
-
     override func mouseEntered(with event: NSEvent) {
         isHovered = true
-        updateColors()
+        updateClassicChromeColors(hovered: isHovered, pressed: isPressed)
     }
 
     override func mouseExited(with event: NSEvent) {
         let wasPressed = isPressed
         isHovered = false
         isPressed = false
-        updateColors()
+        updateClassicChromeColors(hovered: false, pressed: false)
         if wasPressed {
             AppleSpringMotion.animateRebound(view: self, toScale: 1.0)
         }
@@ -165,7 +116,7 @@ private final class InteractiveQuickDropRowView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         isPressed = true
-        updateColors()
+        updateClassicChromeColors(hovered: isHovered, pressed: true)
         AppleSpringMotion.animateSquish(view: self, scale: 0.962)
     }
 
@@ -173,7 +124,7 @@ private final class InteractiveQuickDropRowView: NSView {
         let pt = convert(event.locationInWindow, from: nil)
         let inside = bounds.contains(pt)
         isPressed = false
-        updateColors()
+        updateClassicChromeColors(hovered: isHovered, pressed: false)
         AppleSpringMotion.animateRebound(view: self, toScale: 1.0)
         if inside {
             onClick?()
@@ -181,8 +132,8 @@ private final class InteractiveQuickDropRowView: NSView {
     }
 }
 
-/// Control Center drill-down navigation card used on Settings Root (`设备管理`, `菜单栏与外观`, `隔空快传`).
-private final class SettingsNavRowView: NSView {
+/// Control Center drill-down pill card used on Settings Root (`设备管理`, `菜单栏与外观`, `隔空快传`).
+private final class SettingsNavRowView: AdaptiveGlassModuleView {
     var onClick: (() -> Void)?
 
     private let iconBadge = NSView()
@@ -195,17 +146,24 @@ private final class SettingsNavRowView: NSView {
     private var isPressed: Bool = false
     private var trackingArea: NSTrackingArea?
 
-    init(symbolName: String, title: String, accentColor: NSColor) {
+    init(
+        symbolName: String,
+        title: String,
+        accentColor: NSColor,
+        initialMode: AppearanceMode,
+        initialTransparency: Double
+    ) {
         self.accentColor = accentColor
-        super.init(frame: .zero)
-        wantsLayer = true
-        layer?.cornerRadius = 11
-        layer?.masksToBounds = true
-        layer?.borderWidth = 0.5
-        translatesAutoresizingMaskIntoConstraints = false
-
+        super.init(
+            cornerRadius: 18,
+            classicCornerRadius: 12,
+            classicShowsCardChrome: true,
+            interactiveGlass: true,
+            initialMode: initialMode,
+            initialTransparency: initialTransparency
+        )
         setupContent(symbolName: symbolName, title: title)
-        updateColors()
+        updateBadgeColor()
     }
 
     required init?(coder: NSCoder) {
@@ -226,10 +184,10 @@ private final class SettingsNavRowView: NSView {
     private func setupContent(symbolName: String, title: String) {
         iconBadge.translatesAutoresizingMaskIntoConstraints = false
         iconBadge.wantsLayer = true
-        iconBadge.layer?.cornerRadius = 12
+        iconBadge.layer?.cornerRadius = 13
         iconBadge.layer?.masksToBounds = true
 
-        let iconConfig = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
+        let iconConfig = NSImage.SymbolConfiguration(pointSize: 11.5, weight: .semibold)
         let iconImg = NSImage(systemSymbolName: symbolName, accessibilityDescription: title)?
             .withSymbolConfiguration(iconConfig)
         iconImg?.isTemplate = true
@@ -264,20 +222,20 @@ private final class SettingsNavRowView: NSView {
         let row = NSStackView(views: [iconBadge, titleLabel, spacer, summaryLabel, chevronView])
         row.orientation = .horizontal
         row.alignment = .centerY
-        row.spacing = 8
+        row.spacing = 9
         row.setCustomSpacing(5, after: summaryLabel)
         row.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(row)
+        bodyContainer.addSubview(row)
 
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 40),
-            iconBadge.widthAnchor.constraint(equalToConstant: 24),
-            iconBadge.heightAnchor.constraint(equalToConstant: 24),
+            heightAnchor.constraint(equalToConstant: 44),
+            iconBadge.widthAnchor.constraint(equalToConstant: 26),
+            iconBadge.heightAnchor.constraint(equalToConstant: 26),
             iconView.centerXAnchor.constraint(equalTo: iconBadge.centerXAnchor),
             iconView.centerYAnchor.constraint(equalTo: iconBadge.centerYAnchor),
-            row.centerYAnchor.constraint(equalTo: centerYAnchor),
-            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 9),
-            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            row.centerYAnchor.constraint(equalTo: bodyContainer.centerYAnchor),
+            row.leadingAnchor.constraint(equalTo: bodyContainer.leadingAnchor, constant: 10),
+            row.trailingAnchor.constraint(equalTo: bodyContainer.trailingAnchor, constant: -12),
         ])
     }
 
@@ -298,38 +256,26 @@ private final class SettingsNavRowView: NSView {
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        updateColors()
+        updateBadgeColor()
     }
 
-    private func updateColors() {
+    private func updateBadgeColor() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            let alpha: CGFloat
-            if isPressed {
-                alpha = isDark ? 0.165 : 0.125
-            } else if isHovered {
-                alpha = isDark ? 0.115 : 0.09
-            } else {
-                alpha = isDark ? 0.075 : 0.055
-            }
-            layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(alpha).cgColor
-            layer?.borderColor = (isDark
-                ? NSColor.white.withAlphaComponent(isHovered ? 0.22 : 0.13)
-                : NSColor.labelColor.withAlphaComponent(isHovered ? 0.13 : 0.075)).cgColor
-            iconBadge.layer?.backgroundColor = accentColor.withAlphaComponent(isDark ? 0.22 : 0.14).cgColor
+            iconBadge.layer?.backgroundColor = accentColor.withAlphaComponent(isDark ? 0.26 : 0.16).cgColor
         }
     }
 
     override func mouseEntered(with event: NSEvent) {
         isHovered = true
-        updateColors()
+        updateClassicChromeColors(hovered: isHovered, pressed: isPressed)
     }
 
     override func mouseExited(with event: NSEvent) {
         let wasPressed = isPressed
         isHovered = false
         isPressed = false
-        updateColors()
+        updateClassicChromeColors(hovered: false, pressed: false)
         if wasPressed {
             AppleSpringMotion.animateRebound(view: self, toScale: 1.0)
         }
@@ -337,7 +283,7 @@ private final class SettingsNavRowView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         isPressed = true
-        updateColors()
+        updateClassicChromeColors(hovered: isHovered, pressed: true)
         AppleSpringMotion.animateSquish(view: self, scale: 0.962)
     }
 
@@ -345,7 +291,7 @@ private final class SettingsNavRowView: NSView {
         let pt = convert(event.locationInWindow, from: nil)
         let inside = bounds.contains(pt)
         isPressed = false
-        updateColors()
+        updateClassicChromeColors(hovered: isHovered, pressed: false)
         AppleSpringMotion.animateRebound(view: self, toScale: 1.0)
         if inside {
             onClick?()
@@ -353,9 +299,10 @@ private final class SettingsNavRowView: NSView {
     }
 }
 
-/// Apple Control Center inspired popover content with compact dual-horizon device cards,
-/// unified daily active usage + sparkline card, Quick Drop entry, native Liquid Glass buttons
-/// with Q-弹 spring physics, and a compact 2-level Control Center Settings hierarchy.
+/// Apple macOS 27 Control Center inspired popover content:
+/// - In **Liquid Glass mode**: every card is its own floating `.regular` `NSGlassEffectView`
+///   batched inside `NSGlassEffectContainerView` with transparent air gaps between modules.
+/// - In **Classic Frosted mode**: every card renders cleanly inside a single rounded `BorderedVibrancyView`.
 public final class PopoverContentViewController: NSViewController {
     private enum Page {
         case dashboard
@@ -383,7 +330,7 @@ public final class PopoverContentViewController: NSViewController {
         }
     }
 
-    public static let preferredWidth: CGFloat = 308
+    public static let preferredWidth: CGFloat = 316
 
     private let store: BatteryStore
     private let onRefresh: () -> Void
@@ -400,9 +347,20 @@ public final class PopoverContentViewController: NSViewController {
     public var onPageTransition: ((PageTransitionDirection) -> Void)?
 
     private var currentPage: Page = .dashboard
+    private var currentAppearanceMode: AppearanceMode
+    private var currentTransparency: Double
     private var glassButtonsEnabled: Bool
 
     private let rootStack = NSStackView()
+    private let headerRow = NSStackView()
+    private lazy var titlePillModule = AdaptiveGlassModuleView(
+        cornerRadius: 14,
+        classicCornerRadius: 8,
+        classicShowsCardChrome: false,
+        interactiveGlass: false,
+        initialMode: currentAppearanceMode,
+        initialTransparency: currentTransparency
+    )
     private let titleLabel = NSTextField(labelWithString: "Peripherals")
     private lazy var backButton = GlassActionButton(
         symbolName: "chevron.left",
@@ -458,29 +416,71 @@ public final class PopoverContentViewController: NSViewController {
     // Page 1: Dashboard
     private let dashboardContainer = NSStackView()
     private let cardsGridStack = NSStackView()
-    private let activityCard = SubtleCardView()
+    private lazy var activityCard = AdaptiveGlassModuleView(
+        cornerRadius: 20,
+        classicCornerRadius: 12,
+        classicShowsCardChrome: true,
+        interactiveGlass: false,
+        initialMode: currentAppearanceMode,
+        initialTransparency: currentTransparency
+    )
     private let usageRowsStack = NSStackView()
     private let sparklineView = BatterySparklineView()
+    private lazy var emptyDetailsCard = AdaptiveGlassModuleView(
+        cornerRadius: 16,
+        classicCornerRadius: 12,
+        classicShowsCardChrome: false,
+        interactiveGlass: false,
+        initialMode: currentAppearanceMode,
+        initialTransparency: currentTransparency
+    )
     private let emptyDetailsStack = NSStackView()
-    private let quickDropActionRow = InteractiveQuickDropRowView()
+    private lazy var quickDropActionRow = InteractiveQuickDropRowView(
+        initialMode: currentAppearanceMode,
+        initialTransparency: currentTransparency
+    )
+    private let dashboardFooterSeparator = NSBox()
+    private let dashboardFooterRow = NSStackView()
+    private lazy var footerStatusModule = AdaptiveGlassModuleView(
+        cornerRadius: 13,
+        classicCornerRadius: 8,
+        classicShowsCardChrome: false,
+        interactiveGlass: false,
+        initialMode: currentAppearanceMode,
+        initialTransparency: currentTransparency
+    )
     private let footerStatusLabel = NSTextField(labelWithString: "BatteryMonitor")
 
-    // Page 2: Settings Root (Compact Control Center menu + General switches)
+    // Page 2: Settings Root (Compact Control Center menu + General switches card)
     private let settingsRootContainer = NSStackView()
-    private let devicesNavRow = SettingsNavRowView(
+    private lazy var devicesNavRow = SettingsNavRowView(
         symbolName: "dot.radiowaves.left.and.right",
         title: "设备管理",
-        accentColor: .controlAccentColor
+        accentColor: .controlAccentColor,
+        initialMode: currentAppearanceMode,
+        initialTransparency: currentTransparency
     )
-    private let appearanceNavRow = SettingsNavRowView(
+    private lazy var appearanceNavRow = SettingsNavRowView(
         symbolName: "sparkles",
         title: "菜单栏与外观",
-        accentColor: .systemIndigo
+        accentColor: .systemIndigo,
+        initialMode: currentAppearanceMode,
+        initialTransparency: currentTransparency
     )
-    private let quickDropNavRow = SettingsNavRowView(
+    private lazy var quickDropNavRow = SettingsNavRowView(
         symbolName: "paperplane.fill",
         title: "隔空快传",
-        accentColor: .systemTeal
+        accentColor: .systemTeal,
+        initialMode: currentAppearanceMode,
+        initialTransparency: currentTransparency
+    )
+    private lazy var generalCard = AdaptiveGlassModuleView(
+        cornerRadius: 20,
+        classicCornerRadius: 12,
+        classicShowsCardChrome: true,
+        interactiveGlass: false,
+        initialMode: currentAppearanceMode,
+        initialTransparency: currentTransparency
     )
     private let loginSwitch = NSSwitch()
     private let loginHintLabel = NSTextField(labelWithString: "")
@@ -490,9 +490,33 @@ public final class PopoverContentViewController: NSViewController {
     // Page 3: Subpage — Device Management
     private let devicesSettingsContainer = NSStackView()
     private let managedDevicesStack = NSStackView()
+    private lazy var devicesFootnoteModule = AdaptiveGlassModuleView(
+        cornerRadius: 14,
+        classicCornerRadius: 8,
+        classicShowsCardChrome: false,
+        interactiveGlass: false,
+        initialMode: currentAppearanceMode,
+        initialTransparency: currentTransparency
+    )
 
     // Page 4: Subpage — Menu Bar & Appearance
     private let appearanceSettingsContainer = NSStackView()
+    private lazy var appearanceCard = AdaptiveGlassModuleView(
+        cornerRadius: 20,
+        classicCornerRadius: 12,
+        classicShowsCardChrome: true,
+        interactiveGlass: false,
+        initialMode: currentAppearanceMode,
+        initialTransparency: currentTransparency
+    )
+    private lazy var layoutCard = AdaptiveGlassModuleView(
+        cornerRadius: 20,
+        classicCornerRadius: 12,
+        classicShowsCardChrome: true,
+        interactiveGlass: false,
+        initialMode: currentAppearanceMode,
+        initialTransparency: currentTransparency
+    )
     private let appearanceModeControl = NSSegmentedControl()
     private let transparencySliderSection = NSStackView()
     private let layoutStack = NSStackView()
@@ -501,9 +525,19 @@ public final class PopoverContentViewController: NSViewController {
 
     // Page 5: Subpage — Quick Drop
     private let quickDropSettingsContainer = NSStackView()
+    private lazy var quickDropMasterCard = AdaptiveGlassModuleView(
+        cornerRadius: 18,
+        classicCornerRadius: 12,
+        classicShowsCardChrome: true,
+        interactiveGlass: false,
+        initialMode: currentAppearanceMode,
+        initialTransparency: currentTransparency
+    )
     private let quickDropSwitch = NSSwitch()
     private let shareTargetsStack = NSStackView()
 
+    private var staticModules: [AdaptiveGlassModuleView] = []
+    private var dynamicModules: [AdaptiveGlassModuleView] = []
     private var dynamicGlassButtons: [GlassActionButton] = []
     private var switchToDeviceID: [ObjectIdentifier: String] = [:]
     private var removeButtonToDeviceID: [ObjectIdentifier: String] = [:]
@@ -531,6 +565,8 @@ public final class PopoverContentViewController: NSViewController {
         onOpenShareHostApp: ((ShareTargetID) -> Void)? = nil
     ) {
         self.store = store
+        self.currentAppearanceMode = store.appearanceMode
+        self.currentTransparency = store.liquidGlassTransparency
         self.glassButtonsEnabled = (store.appearanceMode == .liquidGlass)
         self.onRefresh = onRefresh
         self.onToggleLoginItem = onToggleLoginItem
@@ -547,7 +583,11 @@ public final class PopoverContentViewController: NSViewController {
         fatalError("init(coder:) has not been implemented")
     }
 
-    // MARK: - Testing Hooks
+    // MARK: - Internal Accessors & Testing Hooks
+
+    internal var dashboardBloomModules: [NSView] {
+        [headerRow, cardsGridStack, activityCard, quickDropActionRow, dashboardFooterRow]
+    }
 
     internal var currentPageTitleForTesting: String {
         currentPage.title
@@ -559,6 +599,14 @@ public final class PopoverContentViewController: NSViewController {
 
     internal var isQuitButtonUsingNativeGlassForTesting: Bool {
         dashboardQuitButton.isUsingNativeGlassBezelForTesting && settingsQuitButton.isUsingNativeGlassBezelForTesting
+    }
+
+    internal var areModuleCardsUsingNativeGlassForTesting: Bool {
+        activityCard.isUsingModuleGlassForTesting && appearanceCard.isUsingModuleGlassForTesting
+    }
+
+    internal var isTransparencySliderVisibleForTesting: Bool {
+        !transparencySliderSection.isHidden
     }
 
     internal func triggerQuickDropPickerForTesting() {
@@ -573,10 +621,6 @@ public final class PopoverContentViewController: NSViewController {
     internal func setGlassSliderForTesting(_ value: Double) {
         glassSlider.doubleValue = value
         handleGlassSliderChanged(glassSlider)
-    }
-
-    internal var isTransparencySliderVisibleForTesting: Bool {
-        !transparencySliderSection.isHidden
     }
 
     // MARK: - Lifecycle
@@ -594,10 +638,10 @@ public final class PopoverContentViewController: NSViewController {
 
         NSLayoutConstraint.activate([
             container.widthAnchor.constraint(equalToConstant: Self.preferredWidth),
-            rootStack.topAnchor.constraint(equalTo: container.topAnchor, constant: 13),
+            rootStack.topAnchor.constraint(equalTo: container.topAnchor, constant: 12),
             rootStack.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -12),
-            rootStack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 14),
-            rootStack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -14),
+            rootStack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 12),
+            rootStack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
         ])
 
         buildHeader()
@@ -613,8 +657,24 @@ public final class PopoverContentViewController: NSViewController {
         buildAppearanceSettingsContainer()
         buildQuickDropSettingsContainer()
 
+        staticModules = [
+            titlePillModule,
+            activityCard,
+            emptyDetailsCard,
+            quickDropActionRow,
+            footerStatusModule,
+            devicesNavRow,
+            appearanceNavRow,
+            quickDropNavRow,
+            generalCard,
+            devicesFootnoteModule,
+            appearanceCard,
+            layoutCard,
+            quickDropMasterCard,
+        ]
+
         applyPageVisibility()
-        applyGlassButtonStyles()
+        applyAllAppearanceStyles()
         reloadData()
     }
 
@@ -670,7 +730,7 @@ public final class PopoverContentViewController: NSViewController {
             direction = .forward
         }
 
-        AppleSpringMotion.clearPageAnimations(on: allPageContainers + [titleLabel])
+        AppleSpringMotion.clearPageAnimations(on: allPageContainers + [titlePillModule])
         currentPage = targetPage
         applyPageVisibility()
         rebuildAllContent()
@@ -685,7 +745,7 @@ public final class PopoverContentViewController: NSViewController {
         if direction != .none {
             AppleSpringMotion.animatePageEntrance(
                 view: container(for: targetPage),
-                titleView: titleLabel,
+                titleView: titlePillModule,
                 direction: direction
             )
         }
@@ -693,9 +753,12 @@ public final class PopoverContentViewController: NSViewController {
 
     // MARK: - Live Appearance & Data API
 
-    /// Updates native `.glass` button styling & appearance labels live in O(1) without rebuilding views.
+    /// Updates all floating glass modules, native `.glass` buttons & labels live in O(1) without rebuilding views.
     public func setAppearance(mode: AppearanceMode, transparency: Double) {
         let clamped = min(1.0, max(0.0, transparency))
+        currentAppearanceMode = mode
+        currentTransparency = clamped
+
         let targetSegment = (mode == .classicFrosted) ? 0 : 1
         if appearanceModeControl.segmentCount == 2 && appearanceModeControl.selectedSegment != targetSegment {
             appearanceModeControl.selectedSegment = targetSegment
@@ -704,16 +767,17 @@ public final class PopoverContentViewController: NSViewController {
         appearanceNavRow.setSummary(formatAppearanceSummary(mode: mode, transparency: clamped))
 
         let shouldHideSlider = (mode != .liquidGlass)
-        if transparencySliderSection.isHidden != shouldHideSlider {
+        let sliderVisibilityChanged = (transparencySliderSection.isHidden != shouldHideSlider)
+        if sliderVisibilityChanged {
             transparencySliderSection.isHidden = shouldHideSlider
-            view.layoutSubtreeIfNeeded()
-            onAnimatedSizeChanged?()
         }
 
-        let shouldUseGlass = (mode == .liquidGlass)
-        if glassButtonsEnabled != shouldUseGlass {
-            glassButtonsEnabled = shouldUseGlass
-            applyGlassButtonStyles()
+        glassButtonsEnabled = (mode == .liquidGlass)
+        applyAllAppearanceStyles()
+
+        if sliderVisibilityChanged {
+            view.layoutSubtreeIfNeeded()
+            onAnimatedSizeChanged?()
         }
     }
 
@@ -733,9 +797,9 @@ public final class PopoverContentViewController: NSViewController {
             gauge.setAnimationsActive(visible)
         }
         if visible {
-            applyGlassButtonStyles()
+            applyAllAppearanceStyles()
         } else {
-            AppleSpringMotion.clearPageAnimations(on: allPageContainers + [titleLabel])
+            AppleSpringMotion.clearPageAnimations(on: allPageContainers + [titlePillModule])
         }
     }
 
@@ -777,15 +841,21 @@ public final class PopoverContentViewController: NSViewController {
     }
 
     private func buildHeader() {
-        let headerRow = NSStackView()
         headerRow.orientation = .horizontal
         headerRow.alignment = .centerY
         headerRow.spacing = 7
         headerRow.translatesAutoresizingMaskIntoConstraints = false
 
-        titleLabel.wantsLayer = true
-        titleLabel.font = .systemFont(ofSize: 13.5, weight: .semibold)
+        titleLabel.font = .systemFont(ofSize: 13, weight: .semibold)
         titleLabel.textColor = .labelColor
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titlePillModule.bodyContainer.addSubview(titleLabel)
+        NSLayoutConstraint.activate([
+            titleLabel.topAnchor.constraint(equalTo: titlePillModule.bodyContainer.topAnchor, constant: 5),
+            titleLabel.bottomAnchor.constraint(equalTo: titlePillModule.bodyContainer.bottomAnchor, constant: -5),
+            titleLabel.leadingAnchor.constraint(equalTo: titlePillModule.bodyContainer.leadingAnchor, constant: 11),
+            titleLabel.trailingAnchor.constraint(equalTo: titlePillModule.bodyContainer.trailingAnchor, constant: -11),
+        ])
 
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -794,7 +864,7 @@ public final class PopoverContentViewController: NSViewController {
         settingsButton.toolTip = "设置"
 
         headerRow.addArrangedSubview(backButton)
-        headerRow.addArrangedSubview(titleLabel)
+        headerRow.addArrangedSubview(titlePillModule)
         headerRow.addArrangedSubview(spacer)
         headerRow.addArrangedSubview(refreshButton)
         headerRow.addArrangedSubview(settingsButton)
@@ -814,7 +884,7 @@ public final class PopoverContentViewController: NSViewController {
 
         cardsGridStack.orientation = .vertical
         cardsGridStack.alignment = .leading
-        cardsGridStack.spacing = 8
+        cardsGridStack.spacing = 9
         cardsGridStack.translatesAutoresizingMaskIntoConstraints = false
 
         // Unified Activity Card: Today's Active Usage + Embedded Battery Sparkline
@@ -849,10 +919,7 @@ public final class PopoverContentViewController: NSViewController {
         usageRowsStack.spacing = 4
         usageRowsStack.translatesAutoresizingMaskIntoConstraints = false
 
-        let innerDivider = NSBox()
-        innerDivider.boxType = .separator
-        innerDivider.translatesAutoresizingMaskIntoConstraints = false
-
+        let innerDivider = makeInlineDivider()
         sparklineView.drawsOwnBackground = false
 
         activityInner.addArrangedSubview(usageHeader)
@@ -860,12 +927,12 @@ public final class PopoverContentViewController: NSViewController {
         activityInner.addArrangedSubview(innerDivider)
         activityInner.addArrangedSubview(sparklineView)
 
-        activityCard.addSubview(activityInner)
+        activityCard.bodyContainer.addSubview(activityInner)
         NSLayoutConstraint.activate([
-            activityInner.topAnchor.constraint(equalTo: activityCard.topAnchor, constant: 8),
-            activityInner.bottomAnchor.constraint(equalTo: activityCard.bottomAnchor, constant: -6),
-            activityInner.leadingAnchor.constraint(equalTo: activityCard.leadingAnchor, constant: 10),
-            activityInner.trailingAnchor.constraint(equalTo: activityCard.trailingAnchor, constant: -10),
+            activityInner.topAnchor.constraint(equalTo: activityCard.bodyContainer.topAnchor, constant: 10),
+            activityInner.bottomAnchor.constraint(equalTo: activityCard.bodyContainer.bottomAnchor, constant: -8),
+            activityInner.leadingAnchor.constraint(equalTo: activityCard.bodyContainer.leadingAnchor, constant: 12),
+            activityInner.trailingAnchor.constraint(equalTo: activityCard.bodyContainer.trailingAnchor, constant: -12),
             usageHeader.widthAnchor.constraint(equalTo: activityInner.widthAnchor),
             usageRowsStack.widthAnchor.constraint(equalTo: activityInner.widthAnchor),
             innerDivider.widthAnchor.constraint(equalTo: activityInner.widthAnchor),
@@ -877,21 +944,38 @@ public final class PopoverContentViewController: NSViewController {
         emptyDetailsStack.alignment = .leading
         emptyDetailsStack.spacing = 4
         emptyDetailsStack.translatesAutoresizingMaskIntoConstraints = false
+        emptyDetailsCard.bodyContainer.addSubview(emptyDetailsStack)
+        NSLayoutConstraint.activate([
+            emptyDetailsStack.topAnchor.constraint(equalTo: emptyDetailsCard.bodyContainer.topAnchor, constant: 8),
+            emptyDetailsStack.bottomAnchor.constraint(equalTo: emptyDetailsCard.bodyContainer.bottomAnchor, constant: -8),
+            emptyDetailsStack.leadingAnchor.constraint(equalTo: emptyDetailsCard.bodyContainer.leadingAnchor, constant: 12),
+            emptyDetailsStack.trailingAnchor.constraint(equalTo: emptyDetailsCard.bodyContainer.trailingAnchor, constant: -12),
+        ])
 
-        let footerRow = NSStackView()
-        footerRow.orientation = .horizontal
-        footerRow.alignment = .centerY
-        footerRow.translatesAutoresizingMaskIntoConstraints = false
+        dashboardFooterSeparator.boxType = .separator
+        dashboardFooterSeparator.translatesAutoresizingMaskIntoConstraints = false
+
+        dashboardFooterRow.orientation = .horizontal
+        dashboardFooterRow.alignment = .centerY
+        dashboardFooterRow.translatesAutoresizingMaskIntoConstraints = false
 
         footerStatusLabel.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
-        footerStatusLabel.textColor = .tertiaryLabelColor
+        footerStatusLabel.textColor = .secondaryLabelColor
+        footerStatusLabel.translatesAutoresizingMaskIntoConstraints = false
+        footerStatusModule.bodyContainer.addSubview(footerStatusLabel)
+        NSLayoutConstraint.activate([
+            footerStatusLabel.topAnchor.constraint(equalTo: footerStatusModule.bodyContainer.topAnchor, constant: 4),
+            footerStatusLabel.bottomAnchor.constraint(equalTo: footerStatusModule.bodyContainer.bottomAnchor, constant: -4),
+            footerStatusLabel.leadingAnchor.constraint(equalTo: footerStatusModule.bodyContainer.leadingAnchor, constant: 10),
+            footerStatusLabel.trailingAnchor.constraint(equalTo: footerStatusModule.bodyContainer.trailingAnchor, constant: -10),
+        ])
 
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        footerRow.addArrangedSubview(footerStatusLabel)
-        footerRow.addArrangedSubview(spacer)
-        footerRow.addArrangedSubview(dashboardQuitButton)
+        dashboardFooterRow.addArrangedSubview(footerStatusModule)
+        dashboardFooterRow.addArrangedSubview(spacer)
+        dashboardFooterRow.addArrangedSubview(dashboardQuitButton)
 
         quickDropActionRow.onClick = { [weak self] in
             self?.onPickFilesForQuickDrop?()
@@ -899,18 +983,19 @@ public final class PopoverContentViewController: NSViewController {
 
         dashboardContainer.addArrangedSubview(cardsGridStack)
         dashboardContainer.addArrangedSubview(activityCard)
-        dashboardContainer.addArrangedSubview(emptyDetailsStack)
+        dashboardContainer.addArrangedSubview(emptyDetailsCard)
         dashboardContainer.addArrangedSubview(quickDropActionRow)
-        dashboardContainer.addArrangedSubview(makeSeparator())
-        dashboardContainer.addArrangedSubview(footerRow)
+        dashboardContainer.addArrangedSubview(dashboardFooterSeparator)
+        dashboardContainer.addArrangedSubview(dashboardFooterRow)
 
         NSLayoutConstraint.activate([
             dashboardContainer.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             cardsGridStack.widthAnchor.constraint(equalTo: dashboardContainer.widthAnchor),
             activityCard.widthAnchor.constraint(equalTo: dashboardContainer.widthAnchor),
-            emptyDetailsStack.widthAnchor.constraint(equalTo: dashboardContainer.widthAnchor),
+            emptyDetailsCard.widthAnchor.constraint(equalTo: dashboardContainer.widthAnchor),
             quickDropActionRow.widthAnchor.constraint(equalTo: dashboardContainer.widthAnchor),
-            footerRow.widthAnchor.constraint(equalTo: dashboardContainer.widthAnchor),
+            dashboardFooterSeparator.widthAnchor.constraint(equalTo: dashboardContainer.widthAnchor),
+            dashboardFooterRow.widthAnchor.constraint(equalTo: dashboardContainer.widthAnchor),
         ])
     }
 
@@ -920,11 +1005,11 @@ public final class PopoverContentViewController: NSViewController {
         settingsRootContainer.spacing = 9
         settingsRootContainer.translatesAutoresizingMaskIntoConstraints = false
 
-        // 1. Control Center Drill-Down Module Cards
+        // 1. Control Center Drill-Down Module Pills
         let navGroup = NSStackView(views: [devicesNavRow, appearanceNavRow, quickDropNavRow])
         navGroup.orientation = .vertical
         navGroup.alignment = .leading
-        navGroup.spacing = 6
+        navGroup.spacing = 7
         navGroup.translatesAutoresizingMaskIntoConstraints = false
 
         devicesNavRow.onClick = { [weak self] in
@@ -937,15 +1022,14 @@ public final class PopoverContentViewController: NSViewController {
             self?.showQuickDropSettings()
         }
 
-        // 2. Grouped General Toggles Card
-        let generalHeader = makeSectionHeader("通用")
-
-        let generalCard = SubtleCardView()
+        // 2. Grouped General Toggles Glass Module (section title inside top-left like Control Center)
         let generalStack = NSStackView()
         generalStack.orientation = .vertical
         generalStack.alignment = .leading
         generalStack.spacing = 7
         generalStack.translatesAutoresizingMaskIntoConstraints = false
+
+        let generalHeader = makeSectionHeader("通用")
 
         loginSwitch.controlSize = .small
         loginSwitch.target = self
@@ -971,19 +1055,21 @@ public final class PopoverContentViewController: NSViewController {
         let div1 = makeInlineDivider()
         let div2 = makeInlineDivider()
 
+        generalStack.addArrangedSubview(generalHeader)
         generalStack.addArrangedSubview(loginRow)
         generalStack.addArrangedSubview(loginHintLabel)
         generalStack.addArrangedSubview(div1)
         generalStack.addArrangedSubview(lowBatteryRow)
         generalStack.addArrangedSubview(div2)
         generalStack.addArrangedSubview(widgetSyncRow)
+        generalStack.setCustomSpacing(6, after: generalHeader)
 
-        generalCard.addSubview(generalStack)
+        generalCard.bodyContainer.addSubview(generalStack)
         NSLayoutConstraint.activate([
-            generalStack.topAnchor.constraint(equalTo: generalCard.topAnchor, constant: 8),
-            generalStack.bottomAnchor.constraint(equalTo: generalCard.bottomAnchor, constant: -8),
-            generalStack.leadingAnchor.constraint(equalTo: generalCard.leadingAnchor, constant: 10),
-            generalStack.trailingAnchor.constraint(equalTo: generalCard.trailingAnchor, constant: -10),
+            generalStack.topAnchor.constraint(equalTo: generalCard.bodyContainer.topAnchor, constant: 10),
+            generalStack.bottomAnchor.constraint(equalTo: generalCard.bodyContainer.bottomAnchor, constant: -10),
+            generalStack.leadingAnchor.constraint(equalTo: generalCard.bodyContainer.leadingAnchor, constant: 12),
+            generalStack.trailingAnchor.constraint(equalTo: generalCard.bodyContainer.trailingAnchor, constant: -12),
             loginRow.widthAnchor.constraint(equalTo: generalStack.widthAnchor),
             loginHintLabel.widthAnchor.constraint(equalTo: generalStack.widthAnchor),
             div1.widthAnchor.constraint(equalTo: generalStack.widthAnchor),
@@ -992,7 +1078,7 @@ public final class PopoverContentViewController: NSViewController {
             widgetSyncRow.widthAnchor.constraint(equalTo: generalStack.widthAnchor),
         ])
 
-        // 3. Footer Quit Action Pill
+        // 3. Footer Quit Action Capsule
         let quitRow = NSStackView()
         quitRow.orientation = .horizontal
         quitRow.alignment = .centerY
@@ -1008,10 +1094,8 @@ public final class PopoverContentViewController: NSViewController {
         quitRow.addArrangedSubview(rightSpacer)
 
         settingsRootContainer.addArrangedSubview(navGroup)
-        settingsRootContainer.addArrangedSubview(generalHeader)
         settingsRootContainer.addArrangedSubview(generalCard)
         settingsRootContainer.addArrangedSubview(quitRow)
-        settingsRootContainer.setCustomSpacing(5, after: generalHeader)
 
         NSLayoutConstraint.activate([
             settingsRootContainer.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
@@ -1033,21 +1117,28 @@ public final class PopoverContentViewController: NSViewController {
 
         managedDevicesStack.orientation = .vertical
         managedDevicesStack.alignment = .leading
-        managedDevicesStack.spacing = 6
+        managedDevicesStack.spacing = 7
         managedDevicesStack.translatesAutoresizingMaskIntoConstraints = false
 
         let footnote = NSTextField(wrappingLabelWithString: "关闭菜单栏开关后仍可在面板内查看实时电量。")
-        footnote.font = .systemFont(ofSize: 9.5, weight: .regular)
-        footnote.textColor = .tertiaryLabelColor
+        footnote.font = .systemFont(ofSize: 10, weight: .regular)
+        footnote.textColor = .secondaryLabelColor
         footnote.translatesAutoresizingMaskIntoConstraints = false
+        devicesFootnoteModule.bodyContainer.addSubview(footnote)
+        NSLayoutConstraint.activate([
+            footnote.topAnchor.constraint(equalTo: devicesFootnoteModule.bodyContainer.topAnchor, constant: 6),
+            footnote.bottomAnchor.constraint(equalTo: devicesFootnoteModule.bodyContainer.bottomAnchor, constant: -6),
+            footnote.leadingAnchor.constraint(equalTo: devicesFootnoteModule.bodyContainer.leadingAnchor, constant: 11),
+            footnote.trailingAnchor.constraint(equalTo: devicesFootnoteModule.bodyContainer.trailingAnchor, constant: -11),
+        ])
 
         devicesSettingsContainer.addArrangedSubview(managedDevicesStack)
-        devicesSettingsContainer.addArrangedSubview(footnote)
+        devicesSettingsContainer.addArrangedSubview(devicesFootnoteModule)
 
         NSLayoutConstraint.activate([
             devicesSettingsContainer.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             managedDevicesStack.widthAnchor.constraint(equalTo: devicesSettingsContainer.widthAnchor),
-            footnote.widthAnchor.constraint(equalTo: devicesSettingsContainer.widthAnchor),
+            devicesFootnoteModule.widthAnchor.constraint(equalTo: devicesSettingsContainer.widthAnchor),
         ])
     }
 
@@ -1057,38 +1148,41 @@ public final class PopoverContentViewController: NSViewController {
         appearanceSettingsContainer.spacing = 9
         appearanceSettingsContainer.translatesAutoresizingMaskIntoConstraints = false
 
-        // 1. Appearance: Liquid Glass intensity slider at the top for live wallpaper preview
-        let appearanceHeader = makeSectionHeader("外观")
-        let glassCard = makeGlassIntensityCard()
+        // 1. Appearance Glass Module (Mode Segmented Control + Smooth Transparency Slider)
+        populateAppearanceCard()
 
-        // 2. Menu Bar Style inside a clean grouped card
+        // 2. Menu Bar Style Glass Module
+        let layoutInner = NSStackView()
+        layoutInner.orientation = .vertical
+        layoutInner.alignment = .leading
+        layoutInner.spacing = 7
+        layoutInner.translatesAutoresizingMaskIntoConstraints = false
+
         let layoutHeader = makeSectionHeader("菜单栏样式")
-        let layoutCard = SubtleCardView()
 
         layoutStack.orientation = .vertical
         layoutStack.alignment = .leading
         layoutStack.spacing = 6
         layoutStack.translatesAutoresizingMaskIntoConstraints = false
-        layoutCard.addSubview(layoutStack)
 
+        layoutInner.addArrangedSubview(layoutHeader)
+        layoutInner.addArrangedSubview(layoutStack)
+
+        layoutCard.bodyContainer.addSubview(layoutInner)
         NSLayoutConstraint.activate([
-            layoutStack.topAnchor.constraint(equalTo: layoutCard.topAnchor, constant: 8),
-            layoutStack.bottomAnchor.constraint(equalTo: layoutCard.bottomAnchor, constant: -8),
-            layoutStack.leadingAnchor.constraint(equalTo: layoutCard.leadingAnchor, constant: 10),
-            layoutStack.trailingAnchor.constraint(equalTo: layoutCard.trailingAnchor, constant: -10),
+            layoutInner.topAnchor.constraint(equalTo: layoutCard.bodyContainer.topAnchor, constant: 10),
+            layoutInner.bottomAnchor.constraint(equalTo: layoutCard.bodyContainer.bottomAnchor, constant: -10),
+            layoutInner.leadingAnchor.constraint(equalTo: layoutCard.bodyContainer.leadingAnchor, constant: 12),
+            layoutInner.trailingAnchor.constraint(equalTo: layoutCard.bodyContainer.trailingAnchor, constant: -12),
+            layoutStack.widthAnchor.constraint(equalTo: layoutInner.widthAnchor),
         ])
 
-        appearanceSettingsContainer.addArrangedSubview(appearanceHeader)
-        appearanceSettingsContainer.addArrangedSubview(glassCard)
-        appearanceSettingsContainer.addArrangedSubview(layoutHeader)
+        appearanceSettingsContainer.addArrangedSubview(appearanceCard)
         appearanceSettingsContainer.addArrangedSubview(layoutCard)
-
-        appearanceSettingsContainer.setCustomSpacing(5, after: appearanceHeader)
-        appearanceSettingsContainer.setCustomSpacing(5, after: layoutHeader)
 
         NSLayoutConstraint.activate([
             appearanceSettingsContainer.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
-            glassCard.widthAnchor.constraint(equalTo: appearanceSettingsContainer.widthAnchor),
+            appearanceCard.widthAnchor.constraint(equalTo: appearanceSettingsContainer.widthAnchor),
             layoutCard.widthAnchor.constraint(equalTo: appearanceSettingsContainer.widthAnchor),
         ])
     }
@@ -1099,45 +1193,44 @@ public final class PopoverContentViewController: NSViewController {
         quickDropSettingsContainer.spacing = 8
         quickDropSettingsContainer.translatesAutoresizingMaskIntoConstraints = false
 
-        let masterCard = SubtleCardView()
         quickDropSwitch.controlSize = .small
         quickDropSwitch.target = self
         quickDropSwitch.action = #selector(handleQuickDropSwitchChanged)
         let masterRow = makeCardSwitchRow(label: "菜单栏拖拽与快传", toggle: quickDropSwitch)
-        masterCard.addSubview(masterRow)
+        quickDropMasterCard.bodyContainer.addSubview(masterRow)
 
         NSLayoutConstraint.activate([
-            masterRow.topAnchor.constraint(equalTo: masterCard.topAnchor, constant: 8),
-            masterRow.bottomAnchor.constraint(equalTo: masterCard.bottomAnchor, constant: -8),
-            masterRow.leadingAnchor.constraint(equalTo: masterCard.leadingAnchor, constant: 10),
-            masterRow.trailingAnchor.constraint(equalTo: masterCard.trailingAnchor, constant: -10),
+            masterRow.topAnchor.constraint(equalTo: quickDropMasterCard.bodyContainer.topAnchor, constant: 9),
+            masterRow.bottomAnchor.constraint(equalTo: quickDropMasterCard.bodyContainer.bottomAnchor, constant: -9),
+            masterRow.leadingAnchor.constraint(equalTo: quickDropMasterCard.bodyContainer.leadingAnchor, constant: 12),
+            masterRow.trailingAnchor.constraint(equalTo: quickDropMasterCard.bodyContainer.trailingAnchor, constant: -12),
         ])
 
         shareTargetsStack.orientation = .vertical
         shareTargetsStack.alignment = .leading
-        shareTargetsStack.spacing = 6
+        shareTargetsStack.spacing = 8
         shareTargetsStack.translatesAutoresizingMaskIntoConstraints = false
 
-        quickDropSettingsContainer.addArrangedSubview(masterCard)
+        quickDropSettingsContainer.addArrangedSubview(quickDropMasterCard)
         quickDropSettingsContainer.addArrangedSubview(shareTargetsStack)
 
         NSLayoutConstraint.activate([
             quickDropSettingsContainer.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
-            masterCard.widthAnchor.constraint(equalTo: quickDropSettingsContainer.widthAnchor),
+            quickDropMasterCard.widthAnchor.constraint(equalTo: quickDropSettingsContainer.widthAnchor),
             shareTargetsStack.widthAnchor.constraint(equalTo: quickDropSettingsContainer.widthAnchor),
         ])
     }
 
-    private func makeGlassIntensityCard() -> NSView {
-        let card = SubtleCardView()
-
+    private func populateAppearanceCard() {
         let stack = NSStackView()
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 8
         stack.translatesAutoresizingMaskIntoConstraints = false
 
-        // 1. Clean 2-mode native macOS 26/27 segmented control: Classic Frosted vs Pure Liquid Glass
+        let sectionHeader = makeSectionHeader("外观")
+
+        // Native macOS 26/27 segmented control with Liquid Glass morphing pill indicator
         appearanceModeControl.segmentCount = 2
         appearanceModeControl.trackingMode = .selectOne
         appearanceModeControl.segmentDistribution = .fillEqually
@@ -1152,7 +1245,7 @@ public final class PopoverContentViewController: NSViewController {
         appearanceModeControl.action = #selector(handleAppearanceModeChanged(_:))
         appearanceModeControl.translatesAutoresizingMaskIntoConstraints = false
 
-        // 2. Smooth Liquid Glass transparency slider (visible ONLY in Liquid Glass mode, zero cliff)
+        // Smooth Liquid Glass transparency slider (visible ONLY in Liquid Glass mode, zero cliff)
         transparencySliderSection.orientation = .vertical
         transparencySliderSection.alignment = .leading
         transparencySliderSection.spacing = 6
@@ -1180,7 +1273,6 @@ public final class PopoverContentViewController: NSViewController {
         topRow.addArrangedSubview(spacer)
         topRow.addArrangedSubview(glassValueLabel)
 
-        // Regular controlSize unlocks macOS 26/27's full Liquid Glass morphing pill slider thumb
         glassSlider.minValue = 0.0
         glassSlider.maxValue = 1.0
         glassSlider.doubleValue = store.liquidGlassTransparency
@@ -1216,15 +1308,17 @@ public final class PopoverContentViewController: NSViewController {
         transparencySliderSection.addArrangedSubview(scaleRow)
         transparencySliderSection.isHidden = (store.appearanceMode != .liquidGlass)
 
+        stack.addArrangedSubview(sectionHeader)
         stack.addArrangedSubview(appearanceModeControl)
         stack.addArrangedSubview(transparencySliderSection)
+        stack.setCustomSpacing(7, after: sectionHeader)
 
-        card.addSubview(stack)
+        appearanceCard.bodyContainer.addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 9),
-            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -9),
-            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
-            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
+            stack.topAnchor.constraint(equalTo: appearanceCard.bodyContainer.topAnchor, constant: 10),
+            stack.bottomAnchor.constraint(equalTo: appearanceCard.bodyContainer.bottomAnchor, constant: -10),
+            stack.leadingAnchor.constraint(equalTo: appearanceCard.bodyContainer.leadingAnchor, constant: 12),
+            stack.trailingAnchor.constraint(equalTo: appearanceCard.bodyContainer.trailingAnchor, constant: -12),
             appearanceModeControl.widthAnchor.constraint(equalTo: stack.widthAnchor),
             transparencySliderSection.widthAnchor.constraint(equalTo: stack.widthAnchor),
             divider.widthAnchor.constraint(equalTo: transparencySliderSection.widthAnchor),
@@ -1233,7 +1327,6 @@ public final class PopoverContentViewController: NSViewController {
             scaleRow.widthAnchor.constraint(equalTo: transparencySliderSection.widthAnchor),
         ])
         updateGlassValueLabel(for: store.liquidGlassTransparency)
-        return card
     }
 
     private func updateGlassValueLabel(for transparency: Double) {
@@ -1251,7 +1344,22 @@ public final class PopoverContentViewController: NSViewController {
         }
     }
 
-    private func applyGlassButtonStyles() {
+    private func applyAllAppearanceStyles() {
+        let mode = currentAppearanceMode
+        let transparency = currentTransparency
+        let useModularGlass = (mode == .liquidGlass
+            && LiquidGlassSurfaceView.supportsNativeLiquidGlass
+            && !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency)
+
+        dashboardFooterSeparator.isHidden = useModularGlass
+
+        for module in staticModules {
+            module.setAppearance(mode: mode, transparency: transparency)
+        }
+        for module in dynamicModules {
+            module.setAppearance(mode: mode, transparency: transparency)
+        }
+
         let enabled = glassButtonsEnabled
         backButton.setGlassEnabled(enabled)
         refreshButton.setGlassEnabled(enabled)
@@ -1266,9 +1374,29 @@ public final class PopoverContentViewController: NSViewController {
     // MARK: - Dynamic Rebuild
 
     private func rebuildAllContent() {
+        dynamicModules.removeAll()
+        dynamicGlassButtons.removeAll()
         let allDevices = store.devices
         rebuildDashboard(devices: allDevices)
         rebuildSettings(devices: allDevices)
+    }
+
+    private func makeDynamicModule(
+        cornerRadius: CGFloat = 20,
+        classicCornerRadius: CGFloat = 12,
+        classicShowsCardChrome: Bool = true,
+        interactiveGlass: Bool = false
+    ) -> AdaptiveGlassModuleView {
+        let module = AdaptiveGlassModuleView(
+            cornerRadius: cornerRadius,
+            classicCornerRadius: classicCornerRadius,
+            classicShowsCardChrome: classicShowsCardChrome,
+            interactiveGlass: interactiveGlass,
+            initialMode: currentAppearanceMode,
+            initialTransparency: currentTransparency
+        )
+        dynamicModules.append(module)
+        return module
     }
 
     private func rebuildDashboard(devices: [DeviceSnapshot]) {
@@ -1279,7 +1407,7 @@ public final class PopoverContentViewController: NSViewController {
         quickDropActionRow.isHidden = !store.quickDropEnabled || onPickFilesForQuickDrop == nil
 
         if devices.isEmpty {
-            let emptyCard = SubtleCardView()
+            let emptyCard = makeDynamicModule(cornerRadius: 20)
             let emptyStack = NSStackView()
             emptyStack.orientation = .vertical
             emptyStack.alignment = .centerX
@@ -1296,18 +1424,18 @@ public final class PopoverContentViewController: NSViewController {
 
             emptyStack.addArrangedSubview(title)
             emptyStack.addArrangedSubview(sub)
-            emptyCard.addSubview(emptyStack)
+            emptyCard.bodyContainer.addSubview(emptyStack)
             NSLayoutConstraint.activate([
-                emptyStack.topAnchor.constraint(equalTo: emptyCard.topAnchor, constant: 16),
-                emptyStack.bottomAnchor.constraint(equalTo: emptyCard.bottomAnchor, constant: -16),
-                emptyStack.leadingAnchor.constraint(equalTo: emptyCard.leadingAnchor, constant: 10),
-                emptyStack.trailingAnchor.constraint(equalTo: emptyCard.trailingAnchor, constant: -10),
+                emptyStack.topAnchor.constraint(equalTo: emptyCard.bodyContainer.topAnchor, constant: 16),
+                emptyStack.bottomAnchor.constraint(equalTo: emptyCard.bodyContainer.bottomAnchor, constant: -16),
+                emptyStack.leadingAnchor.constraint(equalTo: emptyCard.bodyContainer.leadingAnchor, constant: 10),
+                emptyStack.trailingAnchor.constraint(equalTo: emptyCard.bodyContainer.trailingAnchor, constant: -10),
             ])
             cardsGridStack.addArrangedSubview(emptyCard)
             emptyCard.widthAnchor.constraint(equalTo: cardsGridStack.widthAnchor).isActive = true
 
             activityCard.isHidden = true
-            emptyDetailsStack.isHidden = false
+            emptyDetailsCard.isHidden = false
             let driverRow = makeDetailRow(label: "支持驱动", value: "Rongyuan 2.4G / Xiaomi 4 Pro")
             emptyDetailsStack.addArrangedSubview(driverRow)
             driverRow.widthAnchor.constraint(equalTo: emptyDetailsStack.widthAnchor).isActive = true
@@ -1315,13 +1443,13 @@ public final class PopoverContentViewController: NSViewController {
             return
         }
 
-        // Pair cards into balanced 2-column rows
+        // Pair cards into balanced 2-column Control Center glass tiles
         var idx = 0
         while idx < devices.count {
             let row = NSStackView()
             row.orientation = .horizontal
             row.distribution = .fillEqually
-            row.spacing = 8
+            row.spacing = 9
             row.translatesAutoresizingMaskIntoConstraints = false
 
             let leftCard = makeDeviceCard(for: devices[idx])
@@ -1337,7 +1465,7 @@ public final class PopoverContentViewController: NSViewController {
 
         // Unified Activity Card: per-device today's active usage + sparkline
         activityCard.isHidden = false
-        emptyDetailsStack.isHidden = true
+        emptyDetailsCard.isHidden = true
         for device in devices {
             let row = makeUsageRow(for: device)
             usageRowsStack.addArrangedSubview(row)
@@ -1353,7 +1481,6 @@ public final class PopoverContentViewController: NSViewController {
         clearStack(managedDevicesStack)
         clearStack(layoutStack)
         clearStack(shareTargetsStack)
-        dynamicGlassButtons.removeAll()
         switchToDeviceID.removeAll()
         removeButtonToDeviceID.removeAll()
         layoutButtonToLayout.removeAll()
@@ -1382,18 +1509,18 @@ public final class PopoverContentViewController: NSViewController {
 
         // Subpage 1: Devices
         if devices.isEmpty {
-            let emptyCard = SubtleCardView()
+            let emptyCard = makeDynamicModule(cornerRadius: 18)
             let empty = NSTextField(labelWithString: "插入 2.4G 接收器后自动发现设备")
             empty.font = .systemFont(ofSize: 11, weight: .regular)
             empty.textColor = .secondaryLabelColor
             empty.alignment = .center
             empty.translatesAutoresizingMaskIntoConstraints = false
-            emptyCard.addSubview(empty)
+            emptyCard.bodyContainer.addSubview(empty)
             NSLayoutConstraint.activate([
-                empty.topAnchor.constraint(equalTo: emptyCard.topAnchor, constant: 14),
-                empty.bottomAnchor.constraint(equalTo: emptyCard.bottomAnchor, constant: -14),
-                empty.leadingAnchor.constraint(equalTo: emptyCard.leadingAnchor, constant: 10),
-                empty.trailingAnchor.constraint(equalTo: emptyCard.trailingAnchor, constant: -10),
+                empty.topAnchor.constraint(equalTo: emptyCard.bodyContainer.topAnchor, constant: 14),
+                empty.bottomAnchor.constraint(equalTo: emptyCard.bodyContainer.bottomAnchor, constant: -14),
+                empty.leadingAnchor.constraint(equalTo: emptyCard.bodyContainer.leadingAnchor, constant: 10),
+                empty.trailingAnchor.constraint(equalTo: emptyCard.bodyContainer.trailingAnchor, constant: -10),
             ])
             managedDevicesStack.addArrangedSubview(emptyCard)
             emptyCard.widthAnchor.constraint(equalTo: managedDevicesStack.widthAnchor).isActive = true
@@ -1437,35 +1564,74 @@ public final class PopoverContentViewController: NSViewController {
         lowBatterySwitch.state = store.lowBatteryAlertsEnabled ? .on : .off
         widgetSyncSwitch.state = store.syncToMacOSBatteryWidget ? .on : .off
 
-        // Subpage 3: Quick Drop targets
+        // Subpage 3: Quick Drop targets grouped into two crisp Control Center glass modules
         quickDropSwitch.state = store.quickDropEnabled ? .on : .off
         shareTargetsStack.isHidden = !store.quickDropEnabled
         if store.quickDropEnabled {
-            for target in ShareTargetID.nativeTargets {
-                let row = makeShareTargetSettingRow(for: target)
-                shareTargetsStack.addArrangedSubview(row)
-                row.widthAnchor.constraint(equalTo: shareTargetsStack.widthAnchor).isActive = true
-            }
+            let nativeCard = makeGroupedShareTargetsModule(
+                headerTitle: nil,
+                targets: ShareTargetID.nativeTargets,
+                footnote: nil
+            )
+            shareTargetsStack.addArrangedSubview(nativeCard)
+            nativeCard.widthAnchor.constraint(equalTo: shareTargetsStack.widthAnchor).isActive = true
 
-            let expHeader = NSTextField(labelWithString: "实验性")
-            expHeader.font = .systemFont(ofSize: 10, weight: .semibold)
-            expHeader.textColor = .tertiaryLabelColor
-            shareTargetsStack.addArrangedSubview(expHeader)
-            shareTargetsStack.setCustomSpacing(4, after: expHeader)
-
-            for target in ShareTargetID.experimentalTargets {
-                let row = makeShareTargetSettingRow(for: target)
-                shareTargetsStack.addArrangedSubview(row)
-                row.widthAnchor.constraint(equalTo: shareTargetsStack.widthAnchor).isActive = true
-            }
-
-            let expFootnote = NSTextField(wrappingLabelWithString: "需先打开对应软件并连接手机；OPPO 暂不支持文件夹。")
-            expFootnote.font = .systemFont(ofSize: 9.5, weight: .regular)
-            expFootnote.textColor = .tertiaryLabelColor
-            expFootnote.translatesAutoresizingMaskIntoConstraints = false
-            shareTargetsStack.addArrangedSubview(expFootnote)
-            expFootnote.widthAnchor.constraint(equalTo: shareTargetsStack.widthAnchor).isActive = true
+            let expCard = makeGroupedShareTargetsModule(
+                headerTitle: "实验性",
+                targets: ShareTargetID.experimentalTargets,
+                footnote: "需先打开对应软件并连接手机；OPPO 暂不支持文件夹。"
+            )
+            shareTargetsStack.addArrangedSubview(expCard)
+            expCard.widthAnchor.constraint(equalTo: shareTargetsStack.widthAnchor).isActive = true
         }
+    }
+
+    private func makeGroupedShareTargetsModule(
+        headerTitle: String?,
+        targets: [ShareTargetID],
+        footnote: String?
+    ) -> NSView {
+        let card = makeDynamicModule(cornerRadius: 20)
+        let inner = NSStackView()
+        inner.orientation = .vertical
+        inner.alignment = .leading
+        inner.spacing = 7
+        inner.translatesAutoresizingMaskIntoConstraints = false
+
+        if let headerTitle {
+            let hdr = makeSectionHeader(headerTitle)
+            inner.addArrangedSubview(hdr)
+            inner.setCustomSpacing(5, after: hdr)
+        }
+
+        for (index, target) in targets.enumerated() {
+            if index > 0 {
+                let div = makeInlineDivider()
+                inner.addArrangedSubview(div)
+                div.widthAnchor.constraint(equalTo: inner.widthAnchor).isActive = true
+            }
+            let row = makeShareTargetRowContent(for: target)
+            inner.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: inner.widthAnchor).isActive = true
+        }
+
+        if let footnote {
+            let note = NSTextField(wrappingLabelWithString: footnote)
+            note.font = .systemFont(ofSize: 9.5, weight: .regular)
+            note.textColor = .tertiaryLabelColor
+            note.translatesAutoresizingMaskIntoConstraints = false
+            inner.addArrangedSubview(note)
+            note.widthAnchor.constraint(equalTo: inner.widthAnchor).isActive = true
+        }
+
+        card.bodyContainer.addSubview(inner)
+        NSLayoutConstraint.activate([
+            inner.topAnchor.constraint(equalTo: card.bodyContainer.topAnchor, constant: 10),
+            inner.bottomAnchor.constraint(equalTo: card.bodyContainer.bottomAnchor, constant: -10),
+            inner.leadingAnchor.constraint(equalTo: card.bodyContainer.leadingAnchor, constant: 12),
+            inner.trailingAnchor.constraint(equalTo: card.bodyContainer.trailingAnchor, constant: -12),
+        ])
+        return card
     }
 
     private func makeUsageRow(for snapshot: DeviceSnapshot) -> NSView {
@@ -1535,9 +1701,7 @@ public final class PopoverContentViewController: NSViewController {
         return row
     }
 
-    private func makeShareTargetSettingRow(for target: ShareTargetID) -> NSView {
-        let card = SubtleCardView()
-
+    private func makeShareTargetRowContent(for target: ShareTargetID) -> NSView {
         let row = NSStackView()
         row.orientation = .horizontal
         row.alignment = .centerY
@@ -1622,19 +1786,16 @@ public final class PopoverContentViewController: NSViewController {
         switchToShareTarget[ObjectIdentifier(toggle)] = target
         row.addArrangedSubview(toggle)
 
-        card.addSubview(row)
-        NSLayoutConstraint.activate([
-            row.topAnchor.constraint(equalTo: card.topAnchor, constant: 6),
-            row.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -6),
-            row.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 9),
-            row.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -9),
-        ])
-        return card
+        return row
     }
 
     private func makeExperimentalTagView() -> NSView {
-        let pill = SubtleCardView()
-        pill.layer?.cornerRadius = 3.5
+        let pill = NSView()
+        pill.translatesAutoresizingMaskIntoConstraints = false
+        pill.wantsLayer = true
+        pill.layer?.cornerRadius = 4
+        pill.layer?.masksToBounds = true
+        pill.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.10).cgColor
 
         let label = NSTextField(labelWithString: "实验")
         label.font = .systemFont(ofSize: 8.5, weight: .medium)
@@ -1651,7 +1812,7 @@ public final class PopoverContentViewController: NSViewController {
     }
 
     private func makeDeviceCard(for snapshot: DeviceSnapshot) -> NSView {
-        let card = SubtleCardView()
+        let card = makeDynamicModule(cornerRadius: 22)
 
         let stack = NSStackView()
         stack.orientation = .vertical
@@ -1716,20 +1877,20 @@ public final class PopoverContentViewController: NSViewController {
             card.toolTip = "\(snapshot.descriptor.transportLabel) · \(snapshot.descriptor.usbIdentifier)\n收集到有效电量下降后将估算连续使用时长，跨日后自动估算实际待机时长"
         }
 
-        card.addSubview(stack)
+        card.bodyContainer.addSubview(stack)
         NSLayoutConstraint.activate([
             gauge.widthAnchor.constraint(equalToConstant: 64),
             gauge.heightAnchor.constraint(equalToConstant: 64),
-            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 11),
-            stack.bottomAnchor.constraint(lessThanOrEqualTo: card.bottomAnchor, constant: -10),
-            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 8),
-            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -8),
+            stack.topAnchor.constraint(equalTo: card.bodyContainer.topAnchor, constant: 12),
+            stack.bottomAnchor.constraint(lessThanOrEqualTo: card.bodyContainer.bottomAnchor, constant: -11),
+            stack.leadingAnchor.constraint(equalTo: card.bodyContainer.leadingAnchor, constant: 8),
+            stack.trailingAnchor.constraint(equalTo: card.bodyContainer.trailingAnchor, constant: -8),
         ])
         return card
     }
 
     private func makeManagedDeviceRow(for snapshot: DeviceSnapshot) -> NSView {
-        let card = SubtleCardView()
+        let card = makeDynamicModule(cornerRadius: 18)
 
         let row = NSStackView()
         row.orientation = .horizontal
@@ -1791,12 +1952,12 @@ public final class PopoverContentViewController: NSViewController {
         row.addArrangedSubview(barLabel)
         row.addArrangedSubview(toggle)
 
-        card.addSubview(row)
+        card.bodyContainer.addSubview(row)
         NSLayoutConstraint.activate([
-            row.topAnchor.constraint(equalTo: card.topAnchor, constant: 7),
-            row.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -7),
-            row.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 9),
-            row.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -9),
+            row.topAnchor.constraint(equalTo: card.bodyContainer.topAnchor, constant: 9),
+            row.bottomAnchor.constraint(equalTo: card.bodyContainer.bottomAnchor, constant: -9),
+            row.leadingAnchor.constraint(equalTo: card.bodyContainer.leadingAnchor, constant: 12),
+            row.trailingAnchor.constraint(equalTo: card.bodyContainer.trailingAnchor, constant: -12),
         ])
         return card
     }
@@ -1874,14 +2035,6 @@ public final class PopoverContentViewController: NSViewController {
         let box = NSBox()
         box.boxType = .separator
         box.translatesAutoresizingMaskIntoConstraints = false
-        return box
-    }
-
-    private func makeSeparator() -> NSBox {
-        let box = NSBox()
-        box.boxType = .separator
-        box.translatesAutoresizingMaskIntoConstraints = false
-        box.widthAnchor.constraint(equalToConstant: Self.preferredWidth - 28).isActive = true
         return box
     }
 

@@ -354,10 +354,15 @@ final class PopoverAndIntegrationsTests: XCTestCase {
         let expectNativeGlass = LiquidGlassSurfaceView.supportsNativeLiquidGlass
             && !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
         if expectNativeGlass {
-            XCTAssertTrue(panel.isUsingNativeLiquidGlassForTesting, "Liquid Glass mode on macOS 26+ must activate native NSGlassEffectView")
+            XCTAssertTrue(panel.isUsingNativeLiquidGlassForTesting, "Liquid Glass mode on macOS 26+ must mount NSGlassEffectContainerView")
+            XCTAssertTrue(vc.areModuleCardsUsingNativeGlassForTesting, "Each Control Center module card must render as its own NSGlassEffectView")
             XCTAssertTrue(vc.isHeaderUsingNativeGlassButtonsForTesting, "Liquid Glass mode must use native .glass header buttons")
             XCTAssertTrue(vc.isQuitButtonUsingNativeGlassForTesting, "Liquid Glass mode must use native .glass capsule buttons")
         }
+        XCTAssertGreaterThanOrEqual(panel.contentContainerFrameForTesting.width, 300)
+        XCTAssertGreaterThanOrEqual(panel.contentContainerFrameForTesting.height, 200)
+        XCTAssertGreaterThanOrEqual(panel.scrollViewFrameForTesting.width, 300)
+        XCTAssertGreaterThanOrEqual(panel.scrollViewFrameForTesting.height, 200)
 
         // Slide transparency continuously down to 0.0 -> MUST stay on pure Liquid Glass (no abrupt jump to classic vibrancy!)
         vc.setGlassSliderForTesting(0.0)
@@ -366,29 +371,43 @@ final class PopoverAndIntegrationsTests: XCTestCase {
         XCTAssertEqual(appearanceEvents.last?.1 ?? -1, 0.0, accuracy: 0.001)
         if expectNativeGlass {
             XCTAssertTrue(panel.isUsingNativeLiquidGlassForTesting, "0% transparency in Liquid Glass mode must remain pure Liquid Glass with zero sudden cliff")
+            XCTAssertTrue(vc.areModuleCardsUsingNativeGlassForTesting)
         }
         XCTAssertTrue(panel.panelContentViewIsSurfaceForTesting)
 
         // Switch explicitly to Classic Frosted mode -> hides transparency slider, mounts BorderedVibrancyView directly as panel.contentView
+        // AND MUST preserve full non-zero laid-out frame (never collapse to 0x0!)
         vc.setAppearanceModeForTesting(.classicFrosted)
         XCTAssertEqual(onChangeCalls, 0)
         XCTAssertFalse(vc.isTransparencySliderVisibleForTesting, "Classic Frosted mode must hide Liquid Glass transparency slider")
         XCTAssertFalse(panel.isUsingNativeLiquidGlassForTesting, "Classic Frosted mode must switch cleanly to BorderedVibrancyView")
+        XCTAssertFalse(vc.areModuleCardsUsingNativeGlassForTesting, "Classic Frosted mode must disable per-card NSGlassEffectView")
         XCTAssertTrue(panel.panelContentViewIsSurfaceForTesting, "BorderedVibrancyView must be mounted directly as panel.contentView so maskImage clips window shadow")
         XCTAssertFalse(vc.isHeaderUsingNativeGlassButtonsForTesting, "Classic Frosted mode must revert buttons to classic style")
         XCTAssertFalse(vc.isQuitButtonUsingNativeGlassForTesting)
+        XCTAssertGreaterThanOrEqual(panel.contentContainerFrameForTesting.width, 300, "Classic Frosted contentContainer must never collapse to 0 width")
+        XCTAssertGreaterThanOrEqual(panel.contentContainerFrameForTesting.height, 200, "Classic Frosted contentContainer must never collapse to 0 height")
+        XCTAssertGreaterThanOrEqual(panel.scrollViewFrameForTesting.width, 300, "Classic Frosted scrollView must preserve full width")
+        XCTAssertGreaterThanOrEqual(panel.scrollViewFrameForTesting.height, 200, "Classic Frosted scrollView must preserve full height")
+        XCTAssertGreaterThanOrEqual(vc.view.frame.width, 300, "Classic Frosted documentView must remain visible and laid out")
+        XCTAssertGreaterThanOrEqual(vc.view.frame.height, 150, "Classic Frosted documentView must remain visible and laid out")
 
-        // Switch back to Liquid Glass mode and set transparency to 0.90 -> persists cleanly across store reload
+        // Switch back to Liquid Glass mode and set transparency to 0.90 -> persists cleanly and preserves full frames
         vc.setAppearanceModeForTesting(.liquidGlass)
         XCTAssertTrue(vc.isTransparencySliderVisibleForTesting)
         vc.setGlassSliderForTesting(0.90)
         XCTAssertEqual(onChangeCalls, 0)
         if expectNativeGlass {
             XCTAssertTrue(panel.isUsingNativeLiquidGlassForTesting)
+            XCTAssertTrue(vc.areModuleCardsUsingNativeGlassForTesting)
             XCTAssertTrue(vc.isHeaderUsingNativeGlassButtonsForTesting)
             XCTAssertTrue(vc.isQuitButtonUsingNativeGlassForTesting)
         }
         XCTAssertTrue(panel.panelContentViewIsSurfaceForTesting)
+        XCTAssertGreaterThanOrEqual(panel.contentContainerFrameForTesting.width, 300)
+        XCTAssertGreaterThanOrEqual(panel.contentContainerFrameForTesting.height, 200)
+        XCTAssertGreaterThanOrEqual(panel.scrollViewFrameForTesting.width, 300)
+        XCTAssertGreaterThanOrEqual(panel.scrollViewFrameForTesting.height, 200)
 
         let reloaded = BatteryStore(defaults: defaults)
         XCTAssertEqual(reloaded.appearanceMode, .liquidGlass)
@@ -457,6 +476,16 @@ final class PopoverAndIntegrationsTests: XCTestCase {
         AppleSpringMotion.resetScaleImmediately(view: testView)
         XCTAssertEqual(testView.layer?.anchorPoint, initialAnchor, "Spring motion must never mutate AppKit layer anchorPoint")
         XCTAssertNil(testView.layer?.animationKeys(), "Resetting spring scale must leave zero idle animations")
+
+        // Verify Control Center top-anchor bloom pivot math keeps anchor X pinned at top edge
+        let bloomPivot = CGPoint(x: 90, y: 40)
+        let bloomT = AppleSpringMotion.pivotScaleTranslateTransform(pivot: bloomPivot, scale: 0.85, dy: 0)
+        let mappedPivot = bloomPivot.applying(CATransform3DGetAffineTransform(bloomT))
+        XCTAssertEqual(mappedPivot.x, bloomPivot.x, accuracy: 0.001)
+        XCTAssertEqual(mappedPivot.y, bloomPivot.y, accuracy: 0.001)
+        AppleSpringMotion.animateControlCenterBloom(view: testView, pivot: bloomPivot)
+        AppleSpringMotion.clearBloomAnimations(on: testView)
+        XCTAssertNil(testView.layer?.animationKeys(), "Clearing bloom animations must leave zero idle animations")
     }
 
     func testDashboardShowsTodayActiveUsageCardWithoutExtraPolling() {

@@ -420,6 +420,7 @@ public final class DropPanelController {
 
     private let panel: NonActivatingPanel
     private let surfaceHost: PanelSurfaceHost
+    private let dropGlassModule: AdaptiveGlassModuleView
     private let containerView: DropPanelContainerView
     private let headerIcon = NSImageView()
     private let headerTitleLabel = NSTextField(labelWithString: "拖放至目标发送")
@@ -501,16 +502,39 @@ public final class DropPanelController {
             initialSize: initialRect.size,
             initialMode: store.appearanceMode,
             initialTransparency: store.liquidGlassTransparency,
-            interactiveGlass: true
+            glassSpacing: 8
         )
         self.surfaceHost = surface
 
+        let module = AdaptiveGlassModuleView(
+            cornerRadius: 22,
+            classicCornerRadius: 20,
+            classicShowsCardChrome: false,
+            interactiveGlass: true,
+            initialMode: store.appearanceMode,
+            initialTransparency: store.liquidGlassTransparency
+        )
+        self.dropGlassModule = module
+        surface.contentContainer.addSubview(module)
+        NSLayoutConstraint.activate([
+            module.topAnchor.constraint(equalTo: surface.contentContainer.topAnchor),
+            module.bottomAnchor.constraint(equalTo: surface.contentContainer.bottomAnchor),
+            module.leadingAnchor.constraint(equalTo: surface.contentContainer.leadingAnchor),
+            module.trailingAnchor.constraint(equalTo: surface.contentContainer.trailingAnchor),
+        ])
+
         let dragEnvelope = DropPanelContainerView(frame: initialRect)
+        dragEnvelope.translatesAutoresizingMaskIntoConstraints = false
         dragEnvelope.wantsLayer = true
         dragEnvelope.layer?.backgroundColor = NSColor.clear.cgColor
-        dragEnvelope.autoresizingMask = [.width, .height]
         self.containerView = dragEnvelope
-        surface.contentContainer.addSubview(dragEnvelope)
+        module.bodyContainer.addSubview(dragEnvelope)
+        NSLayoutConstraint.activate([
+            dragEnvelope.topAnchor.constraint(equalTo: module.bodyContainer.topAnchor),
+            dragEnvelope.bottomAnchor.constraint(equalTo: module.bodyContainer.bottomAnchor),
+            dragEnvelope.leadingAnchor.constraint(equalTo: module.bodyContainer.leadingAnchor),
+            dragEnvelope.trailingAnchor.constraint(equalTo: module.bodyContainer.trailingAnchor),
+        ])
 
         buildUI()
         wireCallbacks()
@@ -519,6 +543,7 @@ public final class DropPanelController {
     /// Updates surface mode and Liquid Glass transparency live in O(1) to stay unified with the main panel.
     public func setAppearance(mode: AppearanceMode, transparency: Double) {
         surfaceHost.update(mode: mode, transparency: transparency)
+        dropGlassModule.setAppearance(mode: mode, transparency: transparency)
     }
 
     deinit {
@@ -953,22 +978,14 @@ public final class DropPanelController {
             let originY = max(screenFrame.minY + margin, buttonFrameInScreen.minY - height - 6)
             let finalFrame = NSRect(x: round(originX), y: round(originY), width: width, height: height)
             targetFrame = finalFrame
-            if !wasVisible {
-                let startFrame = NSRect(x: finalFrame.origin.x, y: finalFrame.origin.y + 6, width: width, height: height)
-                panel.setFrame(startFrame, display: true)
-            } else {
-                panel.setFrame(finalFrame, display: true)
-            }
+            panel.setFrame(finalFrame, display: true)
         } else {
             panel.setContentSize(size)
         }
 
         panel.contentView?.layoutSubtreeIfNeeded()
         panel.invalidateShadow()
-
-        if !wasVisible {
-            panel.alphaValue = 0.0
-        }
+        panel.alphaValue = 1.0
 
         if activateForKeys {
             NSApp.activate(ignoringOtherApps: true)
@@ -978,14 +995,18 @@ public final class DropPanelController {
         }
 
         if !wasVisible {
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.22
-                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
-                panel.animator().alphaValue = 1.0
-                if let finalFrame = targetFrame {
-                    panel.animator().setFrame(finalFrame, display: true)
-                }
+            let anchorPivot: CGPoint
+            if let button, let buttonWindow = button.window, let finalFrame = targetFrame {
+                let buttonScreen = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
+                let localX = min(finalFrame.width - 24, max(24, buttonScreen.midX - finalFrame.minX))
+                anchorPivot = CGPoint(x: localX, y: finalFrame.height)
+            } else {
+                anchorPivot = CGPoint(x: size.width / 2.0, y: size.height)
             }
+            AppleSpringMotion.animateControlCenterBloom(
+                view: surfaceHost.animationRootView,
+                pivot: anchorPivot
+            )
         }
 
         installEventMonitors()
@@ -993,6 +1014,7 @@ public final class DropPanelController {
 
     private func closeInternal(restoreFocus: Bool) {
         teardownActiveResources()
+        AppleSpringMotion.clearBloomAnimations(on: surfaceHost.animationRootView)
         pendingFileURLs.removeAll()
         state = .idle
         isDraggingInsidePanel = false

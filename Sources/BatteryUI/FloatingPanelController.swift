@@ -44,6 +44,16 @@ public final class FloatingPanelController {
         surfaceHost.panelContentViewIsSurfaceForTesting
     }
 
+    internal var contentContainerFrameForTesting: NSRect {
+        panel.contentView?.layoutSubtreeIfNeeded()
+        return surfaceHost.contentContainer.frame
+    }
+
+    internal var scrollViewFrameForTesting: NSRect {
+        panel.contentView?.layoutSubtreeIfNeeded()
+        return scrollView.frame
+    }
+
     public var isShown: Bool {
         panel.isVisible
     }
@@ -76,7 +86,7 @@ public final class FloatingPanelController {
             initialSize: initialRect.size,
             initialMode: initialAppearanceMode,
             initialTransparency: initialGlassTransparency,
-            interactiveGlass: false
+            glassSpacing: 10
         )
 
         let scroll = NSScrollView(frame: initialRect)
@@ -153,24 +163,12 @@ public final class FloatingPanelController {
 
         contentController.showDashboard(animated: false)
         let finalFrame = computeFrame(relativeTo: button)
-        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-
-        if reduceMotion {
-            panel.setFrame(finalFrame, display: true)
-            panel.alphaValue = 0.0
-        } else {
-            let startFrame = NSRect(
-                x: finalFrame.origin.x,
-                y: finalFrame.origin.y + 5,
-                width: finalFrame.width,
-                height: finalFrame.height
-            )
-            panel.setFrame(startFrame, display: true)
-            panel.alphaValue = 0.0
-        }
+        panel.setFrame(finalFrame, display: true)
+        panel.alphaValue = 1.0
 
         scrollView.contentView.scroll(to: .zero)
         scrollView.reflectScrolledClipView(scrollView.contentView)
+        panel.contentView?.layoutSubtreeIfNeeded()
         panel.invalidateShadow()
 
         NSApp.activate(ignoringOtherApps: true)
@@ -178,15 +176,21 @@ public final class FloatingPanelController {
         contentController.setPopoverVisible(true)
         installEventMonitors()
 
-        // Apple strong ease-out origin-aware entrance (180ms, zero overshoot)
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = reduceMotion ? 0.10 : 0.18
-            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
-            panel.animator().alphaValue = 1.0
-            if !reduceMotion {
-                panel.animator().setFrame(finalFrame, display: true)
-            }
+        // Compute exact pivot at top edge directly beneath the menu bar icon for Control Center spring bloom
+        let anchorPivot: CGPoint
+        if let buttonWindow = button.window {
+            let buttonScreen = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
+            let localX = min(finalFrame.width - 24, max(24, buttonScreen.midX - finalFrame.minX))
+            anchorPivot = CGPoint(x: localX, y: finalFrame.height)
+        } else {
+            anchorPivot = CGPoint(x: finalFrame.width / 2.0, y: finalFrame.height)
         }
+
+        AppleSpringMotion.animateControlCenterBloom(
+            view: surfaceHost.animationRootView,
+            pivot: anchorPivot,
+            staggeredModules: contentController.dashboardBloomModules
+        )
     }
 
     internal func showForTesting() {
@@ -208,6 +212,10 @@ public final class FloatingPanelController {
 
     private func close(restoreFocus: Bool) {
         removeEventMonitors()
+        AppleSpringMotion.clearBloomAnimations(
+            on: surfaceHost.animationRootView,
+            modules: contentController.dashboardBloomModules
+        )
         contentController.setPopoverVisible(false)
         if panel.isVisible {
             panel.orderOut(nil)
