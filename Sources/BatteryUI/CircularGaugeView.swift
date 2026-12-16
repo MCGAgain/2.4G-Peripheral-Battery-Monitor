@@ -194,9 +194,11 @@ public final class CircularGaugeView: NSView {
         let displayLevel: Int? = (state == .disconnected) ? nil : (displayedLevelOverride ?? level)
         let arcLevel: Int? = displayLevel ?? (showCharging ? 100 : nil)
 
-        // Track ring
+        // Track ring (lifted to 0.18 in Dark Mode for crisp contrast over live blurred glass)
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let trackAlpha: CGFloat = isDark ? 0.18 : 0.14
         ctx.saveGState()
-        ctx.setStrokeColor(NSColor.labelColor.withAlphaComponent(0.14).cgColor)
+        ctx.setStrokeColor(NSColor.labelColor.withAlphaComponent(trackAlpha).cgColor)
         ctx.setLineWidth(lineWidth)
         ctx.addArc(center: center, radius: radius, startAngle: 0, endAngle: .pi * 2, clockwise: false)
         ctx.strokePath()

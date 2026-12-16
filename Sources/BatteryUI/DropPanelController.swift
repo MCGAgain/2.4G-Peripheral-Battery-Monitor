@@ -324,11 +324,11 @@ private final class DropTargetCardView: NSView {
                 AppleSpringMotion.animateSquish(view: self, scale: 0.94)
                 AppleSpringMotion.animateSquish(view: iconView, scale: targetIconScale)
             } else if emphasized {
-                AppleSpringMotion.animateRebound(view: self, toScale: 1.035, mass: 0.75, stiffness: 400, damping: 16.5, initialVelocity: 1.5)
-                AppleSpringMotion.animateRebound(view: iconView, toScale: targetIconScale, mass: 0.75, stiffness: 400, damping: 16.5, initialVelocity: 1.5)
+                AppleSpringMotion.animateRebound(view: self, toScale: 1.035, mass: 0.72, stiffness: 460, damping: 24.5, initialVelocity: 1.4)
+                AppleSpringMotion.animateRebound(view: iconView, toScale: targetIconScale, mass: 0.72, stiffness: 460, damping: 24.5, initialVelocity: 1.4)
             } else {
-                AppleSpringMotion.animateRebound(view: self, toScale: 1.0)
-                AppleSpringMotion.animateRebound(view: iconView, toScale: targetIconScale, mass: 0.80, stiffness: 360, damping: 20, initialVelocity: 0.5)
+                AppleSpringMotion.animateRebound(view: self, toScale: 1.0, mass: 0.72, stiffness: 460, damping: 24.5, initialVelocity: 1.2)
+                AppleSpringMotion.animateRebound(view: iconView, toScale: targetIconScale, mass: 0.76, stiffness: 420, damping: 24.5, initialVelocity: 0.5)
             }
         } else {
             AppleSpringMotion.resetScaleImmediately(view: self)
@@ -449,6 +449,8 @@ public final class DropPanelController {
     private var hoverWatchdogTimer: Timer?
     private var globalClickMonitor: Any?
     private var localKeyMonitor: Any?
+    private var resignActiveObserver: NSObjectProtocol?
+    private var lastAnchorPivot: CGPoint?
     private var isClosing: Bool = false
     private var animationGeneration: UInt64 = 0
 
@@ -490,6 +492,20 @@ public final class DropPanelController {
         handleShortcutCharacter(char)
     }
 
+    @discardableResult
+    internal func handleGlobalClickForTesting(at screenPoint: NSPoint, anchorFrame: NSRect?) -> Bool {
+        guard panel.isVisible, !isClosing else { return false }
+        if let anchorFrame, anchorFrame.contains(screenPoint) {
+            return false
+        }
+        cancelSession(restoreFocus: false)
+        return true
+    }
+
+    internal func handleResignActiveForTesting(mouseInAnchor: Bool, mousePressed: Bool) {
+        handleResignActiveDismissal(mouseInAnchor: mouseInAnchor, mousePressed: mousePressed)
+    }
+
     public init(
         store: BatteryStore,
         dispatcher: ShareServiceDispatching = SystemFileShareDispatcher(),
@@ -518,8 +534,7 @@ public final class DropPanelController {
             panel: panel,
             initialSize: initialRect.size,
             initialMode: store.appearanceMode,
-            initialTransparency: store.liquidGlassTransparency,
-            glassSpacing: 8
+            initialTransparency: store.liquidGlassTransparency
         )
         self.surfaceHost = surface
 
@@ -527,7 +542,8 @@ public final class DropPanelController {
             cornerRadius: 22,
             classicCornerRadius: 20,
             classicShowsCardChrome: false,
-            interactiveGlass: true,
+            interactiveGlass: false,
+            opticsTier: .card,
             initialMode: store.appearanceMode,
             initialTransparency: store.liquidGlassTransparency
         )
@@ -578,9 +594,12 @@ public final class DropPanelController {
 
     deinit {
         animationGeneration &+= 1
+        AppleSpringMotion.clearBloomAnimations(on: surfaceHost.animationRootView)
         teardownActiveResources()
         pendingFileURLs.removeAll()
         panel.onCancel = nil
+        surfaceHost.onBackdropClick = nil
+        surfaceHost.onDisplayOptionsChanged = nil
         containerView.onDragEntered = nil
         containerView.onDragExited = nil
         for card in cardsByTarget.values {
@@ -675,8 +694,12 @@ public final class DropPanelController {
     }
 
     public func cancelSession() {
+        cancelSession(restoreFocus: state == .awaitingSelection)
+    }
+
+    private func cancelSession(restoreFocus: Bool) {
         let wasActive = (state != .idle || isShown)
-        closeInternal(restoreFocus: state == .awaitingSelection)
+        closeInternal(restoreFocus: restoreFocus)
         if wasActive {
             onSessionStateChanged?(.idle, .cancel)
         }
@@ -857,6 +880,21 @@ public final class DropPanelController {
             self?.cancelSession()
         }
 
+        surfaceHost.onBackdropClick = { [weak self] in
+            guard let self, self.state == .awaitingSelection else { return }
+            self.cancelSession(restoreFocus: false)
+        }
+
+        surfaceHost.onDisplayOptionsChanged = { [weak self] in
+            guard let self else { return }
+            self.dropGlassModule.setAppearance(
+                mode: self.surfaceHost.mode,
+                transparency: self.surfaceHost.transparency,
+                force: true
+            )
+            self.updateDropModuleShadowInsets()
+        }
+
         containerView.onDragEntered = { [weak self] in
             self?.handlePanelDragEntered()
         }
@@ -983,9 +1021,12 @@ public final class DropPanelController {
     private func presentPanel(relativeTo button: NSStatusBarButton?, activateForKeys: Bool) {
         animationGeneration &+= 1
         let wasVisible = panel.isVisible && !isClosing
+        let wasClosing = isClosing
         isClosing = false
         if !wasVisible {
             onWillOpen?()
+        }
+        if !wasVisible && !wasClosing {
             let frontmost = NSWorkspace.shared.frontmostApplication
             if frontmost?.processIdentifier != ProcessInfo.processInfo.processIdentifier {
                 previousFrontmostApp = frontmost
@@ -1002,7 +1043,8 @@ public final class DropPanelController {
         let height = contentSize.height + gutter + topGutter
         let size = NSSize(width: width, height: height)
         var targetFrame: NSRect?
-        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let reduceMotion = AppleSpringMotion.reduceMotion
+        let isGlass = surfaceHost.isUsingNativeLiquidGlassForTesting
 
         if let button, let buttonWindow = button.window {
             let buttonFrameInScreen = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
@@ -1017,19 +1059,33 @@ public final class DropPanelController {
             let originY = max(screenFrame.minY - gutter + margin, buttonFrameInScreen.minY - height - topGap)
             let finalFrame = NSRect(x: round(originX), y: round(originY), width: width, height: height)
             targetFrame = finalFrame
-            if !wasVisible && !reduceMotion {
-                panel.setFrame(finalFrame.offsetBy(dx: 0, dy: 8), display: true)
-            } else {
+
+            let rawLocalX = buttonFrameInScreen.midX - finalFrame.minX
+            let clampedX = min(max(24.0, finalFrame.width - 24.0), max(24.0, rawLocalX))
+            lastAnchorPivot = CGPoint(x: clampedX, y: finalFrame.height)
+
+            if isGlass || wasVisible || reduceMotion {
                 panel.setFrame(finalFrame, display: true)
+            } else if wasClosing && panel.frame.size == finalFrame.size {
+                // Keep live mid-retract Y so Classic Frosted glides back smoothly
+            } else {
+                panel.setFrame(finalFrame.offsetBy(dx: 0, dy: 10), display: true)
             }
         } else {
+            lastAnchorPivot = CGPoint(x: size.width / 2.0, y: size.height)
             panel.setContentSize(size)
+        }
+
+        if !isGlass {
+            AppleSpringMotion.clearBloomAnimations(on: surfaceHost.animationRootView)
         }
 
         panel.contentView?.layoutSubtreeIfNeeded()
         panel.invalidateShadow()
 
-        if !wasVisible {
+        if button == nil {
+            panel.alphaValue = 1.0
+        } else if !wasVisible && !wasClosing {
             panel.alphaValue = 0.0
         }
 
@@ -1040,18 +1096,32 @@ public final class DropPanelController {
             panel.orderFrontRegardless()
         }
 
-        // Atomic window-level glide + fade so NSGlassEffectView / NSVisualEffectView & text stay 100% locked
-        if !wasVisible {
-            NSAnimationContext.runAnimationGroup({ ctx in
-                ctx.duration = reduceMotion ? 0.10 : 0.18
-                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
-                panel.animator().alphaValue = 1.0
-                if !reduceMotion, let finalFrame = targetFrame {
-                    panel.animator().setFrame(finalFrame, display: true)
-                }
-            }, completionHandler: { [weak self] in
-                self?.panel.invalidateShadow()
-            })
+        if !wasVisible, button != nil {
+            if isGlass {
+                let pivot = lastAnchorPivot ?? CGPoint(x: panel.frame.width / 2.0, y: panel.frame.height)
+                AppleSpringMotion.animateControlCenterBloom(
+                    view: surfaceHost.animationRootView,
+                    pivot: pivot,
+                    interruptFromLive: wasClosing
+                )
+                NSAnimationContext.runAnimationGroup({ ctx in
+                    ctx.duration = reduceMotion ? 0.11 : 0.14
+                    ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
+                    panel.animator().alphaValue = 1.0
+                })
+            } else {
+                NSAnimationContext.runAnimationGroup({ ctx in
+                    ctx.duration = reduceMotion ? 0.11 : 0.18
+                    ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
+                    ctx.allowsImplicitAnimation = true
+                    panel.animator().alphaValue = 1.0
+                    if !reduceMotion, let finalFrame = targetFrame {
+                        panel.animator().setFrame(finalFrame, display: true)
+                    }
+                }, completionHandler: { [weak self] in
+                    self?.panel.invalidateShadow()
+                })
+            }
         }
 
         installEventMonitors()
@@ -1079,6 +1149,7 @@ public final class DropPanelController {
 
         // Animate smoothly back into the menu bar anchor when opened from a real status bar button
         guard anchorButton != nil else {
+            AppleSpringMotion.clearBloomAnimations(on: surfaceHost.animationRootView)
             panel.orderOut(nil)
             if restoreFocus, let appToRestore, !appToRestore.isTerminated {
                 appToRestore.activate(options: [])
@@ -1089,25 +1160,44 @@ public final class DropPanelController {
         isClosing = true
         animationGeneration &+= 1
         let gen = animationGeneration
-        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        let retractedFrame = panel.frame.offsetBy(dx: 0, dy: 6)
+        let reduceMotion = AppleSpringMotion.reduceMotion
+        let isGlass = surfaceHost.isUsingNativeLiquidGlassForTesting
 
-        NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = reduceMotion ? 0.09 : 0.14
-            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.32, 0.0, 0.67, 0.0)
-            panel.animator().alphaValue = 0.0
-            if !reduceMotion {
-                panel.animator().setFrame(retractedFrame, display: true)
-            }
-        }, completionHandler: { [weak self] in
+        let finishClose: () -> Void = { [weak self] in
             guard let self, self.animationGeneration == gen else { return }
             self.isClosing = false
             self.panel.orderOut(nil)
+            AppleSpringMotion.clearBloomAnimations(on: self.surfaceHost.animationRootView)
             self.panel.alphaValue = 1.0
             if restoreFocus, let appToRestore, !appToRestore.isTerminated {
                 appToRestore.activate(options: [])
             }
-        })
+        }
+
+        if isGlass {
+            let pivot = lastAnchorPivot ?? CGPoint(x: panel.frame.width / 2.0, y: panel.frame.height)
+            AppleSpringMotion.animateControlCenterCollapse(
+                view: surfaceHost.animationRootView,
+                pivot: pivot,
+                completion: finishClose
+            )
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = reduceMotion ? 0.10 : 0.13
+                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
+                panel.animator().alphaValue = 0.0
+            })
+        } else {
+            let retractedFrame = panel.frame.offsetBy(dx: 0, dy: 8)
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = reduceMotion ? 0.10 : 0.14
+                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
+                ctx.allowsImplicitAnimation = true
+                panel.animator().alphaValue = 0.0
+                if !reduceMotion {
+                    panel.animator().setFrame(retractedFrame, display: true)
+                }
+            }, completionHandler: finishClose)
+        }
     }
 
     // MARK: - Drag Grace Handoff & Watchdog
@@ -1170,22 +1260,30 @@ public final class DropPanelController {
 
     // MARK: - Event Monitors (Active ONLY while visible)
 
+    private func handleResignActiveDismissal(mouseInAnchor: Bool, mousePressed: Bool) {
+        // NEVER auto-dismiss during `.hoveringDrag` (Finder/source app stays active during drag!)
+        guard panel.isVisible, !isClosing, state == .awaitingSelection else { return }
+        if mouseInAnchor && mousePressed {
+            return
+        }
+        cancelSession(restoreFocus: false)
+    }
+
     private func installEventMonitors() {
         removeEventMonitors()
 
+        // Global monitor ONLY fires for clicks delivered to OTHER apps — including clicks through
+        // alpha == 0 transparent shadow gutters. Exempt ONLY anchorButton!
         globalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-            guard let self, self.panel.isVisible else { return }
+            guard let self, self.panel.isVisible, !self.isClosing else { return }
             let mouseLocation = NSEvent.mouseLocation
-            if self.panel.frame.contains(mouseLocation) {
-                return
-            }
             if let button = self.anchorButton, let buttonWindow = button.window {
                 let anchorFrame = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
                 if anchorFrame.contains(mouseLocation) {
                     return
                 }
             }
-            self.cancelSession()
+            self.cancelSession(restoreFocus: false)
         }
 
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
@@ -1200,6 +1298,29 @@ public final class DropPanelController {
                 return nil
             }
             return event
+        }
+
+        // Only observe didResignActive in `.awaitingSelection` with an interactive anchor (skips didResignKey
+        // so NSOpenPanel / Finder post-drop key bounces never prematurely close the target chooser).
+        // Uses `queue: nil` so Tap-to-Click mouseDown on anchorButton is detected synchronously!
+        if anchorButton != nil && state == .awaitingSelection {
+            resignActiveObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.didResignActiveNotification,
+                object: nil,
+                queue: nil
+            ) { [weak self] _ in
+                guard let self else { return }
+                var mouseInAnchor = false
+                if let button = self.anchorButton, let buttonWindow = button.window {
+                    let anchorFrame = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
+                    mouseInAnchor = anchorFrame.contains(NSEvent.mouseLocation)
+                }
+                let eventType = NSApp.currentEvent?.type
+                let pressed = (NSEvent.pressedMouseButtons != 0)
+                    || eventType == .leftMouseDown
+                    || eventType == .rightMouseDown
+                self.handleResignActiveDismissal(mouseInAnchor: mouseInAnchor, mousePressed: pressed)
+            }
         }
     }
 
@@ -1225,6 +1346,10 @@ public final class DropPanelController {
         if let monitor = localKeyMonitor {
             NSEvent.removeMonitor(monitor)
             localKeyMonitor = nil
+        }
+        if let observer = resignActiveObserver {
+            NotificationCenter.default.removeObserver(observer)
+            resignActiveObserver = nil
         }
     }
 

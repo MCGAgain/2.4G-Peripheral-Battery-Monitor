@@ -766,4 +766,33 @@ final class QuickDropTests: XCTestCase {
         XCTAssertNil(weakVC, "PopoverContentViewController must deallocate with zero retain cycles")
         XCTAssertNil(weakPanel, "FloatingPanelController must deallocate with zero retain cycles")
     }
+
+    func testDropPanelIgnoresResignDuringHoverDragButDismissesOnWaitingSelectionResignAndGlobalClick() {
+        let store = makeIsolatedStore()
+        let dispatcher = MockShareDispatcher()
+        let controller = DropPanelController(store: store, dispatcher: dispatcher, isDragButtonHeld: { false })
+        let file = makeTempFile(named: "archive.zip")
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+
+        // 1. During `.hoveringDrag`, Finder stays active -> resign-active MUST NOT close the drop panel
+        XCTAssertTrue(controller.beginHoverDrag(urls: [file], relativeTo: nil))
+        XCTAssertEqual(controller.stateForTesting, .hoveringDrag)
+        controller.handleResignActiveForTesting(mouseInAnchor: false, mousePressed: false)
+        XCTAssertTrue(controller.isShown, "DropPanel must stay open during .hoveringDrag when app is inactive")
+
+        // 2. During `.awaitingSelection`, clicking anchorButton mouseDown is exempted, other resign dismisses cleanly
+        XCTAssertTrue(controller.presentWaitingSession(with: [file], relativeTo: nil))
+        XCTAssertEqual(controller.stateForTesting, .awaitingSelection)
+        controller.handleResignActiveForTesting(mouseInAnchor: true, mousePressed: true)
+        XCTAssertTrue(controller.isShown, "DropPanel must exempt anchorButton press to avoid double-toggle")
+        controller.handleResignActiveForTesting(mouseInAnchor: false, mousePressed: false)
+        XCTAssertFalse(controller.isShown, "DropPanel waiting session must close cleanly on app resign")
+        XCTAssertEqual(controller.stateForTesting, .idle)
+
+        // 3. Global click passing through transparent shadow gutter must cancel waiting session
+        XCTAssertTrue(controller.presentWaitingSession(with: [file], relativeTo: nil))
+        XCTAssertTrue(controller.handleGlobalClickForTesting(at: NSPoint(x: 10, y: 10), anchorFrame: nil))
+        XCTAssertFalse(controller.isShown)
+        XCTAssertEqual(controller.stateForTesting, .idle)
+    }
 }

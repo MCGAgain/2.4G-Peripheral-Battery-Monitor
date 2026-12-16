@@ -14,10 +14,11 @@ private final class InteractiveQuickDropRowView: AdaptiveGlassModuleView {
 
     init(initialMode: AppearanceMode, initialTransparency: Double) {
         super.init(
-            cornerRadius: 18,
+            cornerRadius: 19,
             classicCornerRadius: 12,
             classicShowsCardChrome: true,
-            interactiveGlass: true,
+            interactiveGlass: false,
+            opticsTier: .capsule,
             initialMode: initialMode,
             initialTransparency: initialTransparency
         )
@@ -101,37 +102,31 @@ private final class InteractiveQuickDropRowView: AdaptiveGlassModuleView {
 
     override func mouseEntered(with event: NSEvent) {
         isHovered = true
-        updateClassicChromeColors(hovered: isHovered, pressed: isPressed)
+        setInteractiveHighlight(hovered: isHovered, pressed: isPressed)
     }
 
     override func mouseExited(with event: NSEvent) {
         let wasPressed = isPressed
         isHovered = false
         isPressed = false
-        updateClassicChromeColors(hovered: false, pressed: false)
-        if wasPressed && !isUsingModuleGlassForTesting {
+        setInteractiveHighlight(hovered: false, pressed: false)
+        if wasPressed {
             AppleSpringMotion.animateRebound(view: self, toScale: 1.0)
         }
     }
 
     override func mouseDown(with event: NSEvent) {
         isPressed = true
-        updateClassicChromeColors(hovered: isHovered, pressed: true)
-        // In Liquid Glass mode, macOS 27 NSGlassEffectView(effectIsInteractive: true) drives native glass flex
-        // without detaching foreground text from the WindowServer SDF backdrop; in Classic mode use Q-弹 spring.
-        if !isUsingModuleGlassForTesting {
-            AppleSpringMotion.animateSquish(view: self, scale: 0.962)
-        }
+        setInteractiveHighlight(hovered: isHovered, pressed: true)
+        AppleSpringMotion.animateSquish(view: self, scale: isUsingModuleGlassForTesting ? 0.972 : 0.968)
     }
 
     override func mouseUp(with event: NSEvent) {
         let pt = convert(event.locationInWindow, from: nil)
         let inside = bounds.contains(pt)
         isPressed = false
-        updateClassicChromeColors(hovered: isHovered, pressed: false)
-        if !isUsingModuleGlassForTesting {
-            AppleSpringMotion.animateRebound(view: self, toScale: 1.0)
-        }
+        setInteractiveHighlight(hovered: isHovered, pressed: false)
+        AppleSpringMotion.animateRebound(view: self, toScale: 1.0)
         if inside {
             onClick?()
         }
@@ -161,10 +156,11 @@ private final class SettingsNavRowView: AdaptiveGlassModuleView {
     ) {
         self.accentColor = accentColor
         super.init(
-            cornerRadius: 18,
+            cornerRadius: 22,
             classicCornerRadius: 12,
             classicShowsCardChrome: true,
-            interactiveGlass: true,
+            interactiveGlass: false,
+            opticsTier: .capsule,
             initialMode: initialMode,
             initialTransparency: initialTransparency
         )
@@ -274,62 +270,40 @@ private final class SettingsNavRowView: AdaptiveGlassModuleView {
 
     override func mouseEntered(with event: NSEvent) {
         isHovered = true
-        updateClassicChromeColors(hovered: isHovered, pressed: isPressed)
+        setInteractiveHighlight(hovered: isHovered, pressed: isPressed)
     }
 
     override func mouseExited(with event: NSEvent) {
         let wasPressed = isPressed
         isHovered = false
         isPressed = false
-        updateClassicChromeColors(hovered: false, pressed: false)
-        if wasPressed && !isUsingModuleGlassForTesting {
+        setInteractiveHighlight(hovered: false, pressed: false)
+        if wasPressed {
             AppleSpringMotion.animateRebound(view: self, toScale: 1.0)
         }
     }
 
     override func mouseDown(with event: NSEvent) {
         isPressed = true
-        updateClassicChromeColors(hovered: isHovered, pressed: true)
-        // In Liquid Glass mode, macOS 27 NSGlassEffectView(effectIsInteractive: true) drives native glass flex
-        // without detaching foreground text from the WindowServer SDF backdrop; in Classic mode use Q-弹 spring.
-        if !isUsingModuleGlassForTesting {
-            AppleSpringMotion.animateSquish(view: self, scale: 0.962)
-        }
+        setInteractiveHighlight(hovered: isHovered, pressed: true)
+        AppleSpringMotion.animateSquish(view: self, scale: isUsingModuleGlassForTesting ? 0.972 : 0.968)
     }
 
     override func mouseUp(with event: NSEvent) {
         let pt = convert(event.locationInWindow, from: nil)
         let inside = bounds.contains(pt)
         isPressed = false
-        updateClassicChromeColors(hovered: isHovered, pressed: false)
-        if !isUsingModuleGlassForTesting {
-            AppleSpringMotion.animateRebound(view: self, toScale: 1.0)
-        }
+        setInteractiveHighlight(hovered: isHovered, pressed: false)
+        AppleSpringMotion.animateRebound(view: self, toScale: 1.0)
         if inside {
             onClick?()
         }
     }
 }
 
-private final class PopoverRootView: NSView {
-    weak var contentBoundsView: NSView?
-    var onClickOutsideContent: (() -> Void)?
-
-    override func mouseDown(with event: NSEvent) {
-        if let contentBoundsView {
-            let pt = convert(event.locationInWindow, from: nil)
-            if !contentBoundsView.frame.contains(pt) {
-                onClickOutsideContent?()
-                return
-            }
-        }
-        super.mouseDown(with: event)
-    }
-}
-
 /// Apple macOS 27 Control Center inspired popover content:
-/// - In **Liquid Glass mode**: every card is its own floating `.regular` `NSGlassEffectView`
-///   batched inside `NSGlassEffectContainerView` with transparent air gaps between modules.
+/// - In **Liquid Glass mode**: every card is its own standalone `.regular` `NSGlassEffectView`
+///   enhanced with 4-layer Retina Fresnel specular optics inside a plain transparent root panel.
 /// - In **Classic Frosted mode**: every card renders cleanly inside a single rounded `BorderedVibrancyView`.
 public final class PopoverContentViewController: NSViewController {
     private enum Page {
@@ -400,7 +374,6 @@ public final class PopoverContentViewController: NSViewController {
     public var onAnimatedSizeChanged: (() -> Void)?
     public var onAppearanceModeTransition: (() -> Void)?
     public var onPageTransition: ((PageTransitionDirection) -> Void)?
-    public var onBackdropClick: (() -> Void)?
 
     private var currentPage: Page = .dashboard
     private var currentAppearanceMode: AppearanceMode
@@ -420,6 +393,7 @@ public final class PopoverContentViewController: NSViewController {
         classicCornerRadius: 8,
         classicShowsCardChrome: false,
         interactiveGlass: false,
+        opticsTier: .pill,
         initialMode: currentAppearanceMode,
         initialTransparency: currentTransparency
     )
@@ -479,20 +453,22 @@ public final class PopoverContentViewController: NSViewController {
     private let dashboardContainer = NSStackView()
     private let cardsGridStack = NSStackView()
     private lazy var activityCard = AdaptiveGlassModuleView(
-        cornerRadius: 20,
+        cornerRadius: 22,
         classicCornerRadius: 12,
         classicShowsCardChrome: true,
         interactiveGlass: false,
+        opticsTier: .card,
         initialMode: currentAppearanceMode,
         initialTransparency: currentTransparency
     )
     private let usageRowsStack = NSStackView()
     private let sparklineView = BatterySparklineView()
     private lazy var emptyDetailsCard = AdaptiveGlassModuleView(
-        cornerRadius: 16,
+        cornerRadius: 18,
         classicCornerRadius: 12,
         classicShowsCardChrome: false,
         interactiveGlass: false,
+        opticsTier: .card,
         initialMode: currentAppearanceMode,
         initialTransparency: currentTransparency
     )
@@ -508,6 +484,7 @@ public final class PopoverContentViewController: NSViewController {
         classicCornerRadius: 8,
         classicShowsCardChrome: false,
         interactiveGlass: false,
+        opticsTier: .pill,
         initialMode: currentAppearanceMode,
         initialTransparency: currentTransparency
     )
@@ -537,10 +514,11 @@ public final class PopoverContentViewController: NSViewController {
         initialTransparency: currentTransparency
     )
     private lazy var generalCard = AdaptiveGlassModuleView(
-        cornerRadius: 20,
+        cornerRadius: 22,
         classicCornerRadius: 12,
         classicShowsCardChrome: true,
         interactiveGlass: false,
+        opticsTier: .card,
         initialMode: currentAppearanceMode,
         initialTransparency: currentTransparency
     )
@@ -557,6 +535,7 @@ public final class PopoverContentViewController: NSViewController {
         classicCornerRadius: 8,
         classicShowsCardChrome: false,
         interactiveGlass: false,
+        opticsTier: .pill,
         initialMode: currentAppearanceMode,
         initialTransparency: currentTransparency
     )
@@ -564,18 +543,20 @@ public final class PopoverContentViewController: NSViewController {
     // Page 4: Subpage — Menu Bar & Appearance
     private let appearanceSettingsContainer = NSStackView()
     private lazy var appearanceCard = AdaptiveGlassModuleView(
-        cornerRadius: 20,
+        cornerRadius: 22,
         classicCornerRadius: 12,
         classicShowsCardChrome: true,
         interactiveGlass: false,
+        opticsTier: .card,
         initialMode: currentAppearanceMode,
         initialTransparency: currentTransparency
     )
     private lazy var layoutCard = AdaptiveGlassModuleView(
-        cornerRadius: 20,
+        cornerRadius: 22,
         classicCornerRadius: 12,
         classicShowsCardChrome: true,
         interactiveGlass: false,
+        opticsTier: .card,
         initialMode: currentAppearanceMode,
         initialTransparency: currentTransparency
     )
@@ -588,10 +569,11 @@ public final class PopoverContentViewController: NSViewController {
     // Page 5: Subpage — Quick Drop
     private let quickDropSettingsContainer = NSStackView()
     private lazy var quickDropMasterCard = AdaptiveGlassModuleView(
-        cornerRadius: 18,
+        cornerRadius: 20,
         classicCornerRadius: 12,
         classicShowsCardChrome: true,
         interactiveGlass: false,
+        opticsTier: .card,
         initialMode: currentAppearanceMode,
         initialTransparency: currentTransparency
     )
@@ -619,6 +601,7 @@ public final class PopoverContentViewController: NSViewController {
     private var lastReportedFittingHeight: CGFloat = 0
     private var isPopoverVisible: Bool = false
     private var pendingAppearanceSwapWorkItem: DispatchWorkItem?
+    private var pendingAppearanceMode: AppearanceMode?
 
     private static let timeFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -659,13 +642,10 @@ public final class PopoverContentViewController: NSViewController {
     deinit {
         pendingAppearanceSwapWorkItem?.cancel()
         pendingAppearanceSwapWorkItem = nil
+        pendingAppearanceMode = nil
     }
 
     // MARK: - Internal Accessors & Testing Hooks
-
-    internal var dashboardBloomModules: [NSView] {
-        [headerRow, cardsGridStack, activityCard, quickDropActionRow, dashboardFooterRow]
-    }
 
     internal var currentPageTitleForTesting: String {
         currentPage.title
@@ -681,6 +661,14 @@ public final class PopoverContentViewController: NSViewController {
 
     internal var areModuleCardsUsingNativeGlassForTesting: Bool {
         activityCard.isUsingModuleGlassForTesting && appearanceCard.isUsingModuleGlassForTesting
+    }
+
+    internal var areModuleCardsUsingSpecularOpticsForTesting: Bool {
+        activityCard.isSpecularOpticsActiveForTesting && appearanceCard.isSpecularOpticsActiveForTesting
+    }
+
+    internal var moduleOpticsContentsScaleForTesting: CGFloat {
+        activityCard.opticsContentsScaleForTesting
     }
 
     internal var isTransparencySliderVisibleForTesting: Bool {
@@ -712,12 +700,8 @@ public final class PopoverContentViewController: NSViewController {
     // MARK: - Lifecycle
 
     public override func loadView() {
-        let container = PopoverRootView(frame: NSRect(x: 0, y: 0, width: preferredPanelWidth, height: 260))
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: preferredPanelWidth, height: 260))
         container.translatesAutoresizingMaskIntoConstraints = false
-        container.contentBoundsView = rootStack
-        container.onClickOutsideContent = { [weak self] in
-            self?.onBackdropClick?()
-        }
         self.view = container
 
         rootStack.orientation = .vertical
@@ -825,13 +809,20 @@ public final class PopoverContentViewController: NSViewController {
             direction = .forward
         }
 
-        AppleSpringMotion.clearPageAnimations(on: allPageContainers + [titlePillModule])
+        let wasBackHidden = backButton.isHidden
+        let wasRefreshHidden = refreshButton.isHidden
+        let wasSettingsHidden = settingsButton.isHidden
+        let previousHeight = lastReportedFittingHeight > 0 ? lastReportedFittingHeight : fittingHeight()
+
+        AppleSpringMotion.clearPageAnimations(on: allPageContainers + [titleLabel, backButton, refreshButton, settingsButton, transparencySliderSection])
         currentPage = targetPage
         applyPageVisibility()
         rebuildAllContent()
         view.layoutSubtreeIfNeeded()
-        lastReportedFittingHeight = fittingHeight()
+        let newHeight = fittingHeight()
+        lastReportedFittingHeight = newHeight
 
+        let sharedDuration = AppleSpringMotion.sharedNavigationDuration(forHeightDelta: newHeight - previousHeight)
         if let onPageTransition {
             onPageTransition(direction)
         } else {
@@ -839,33 +830,25 @@ public final class PopoverContentViewController: NSViewController {
         }
 
         if direction != .none {
-            // In Liquid Glass mode, avoid `transform.translation.x` on a container holding NSGlassEffectViews
-            // (WindowServer SDF glass lags behind child CALayer transforms). Let window height morph smoothly
-            // and subtly crossfade the header title label inside its pill so glass + text remain 100% locked!
-            if isUsingModularGlassLayout {
-                AppleSpringMotion.animatePageEntrance(
-                    view: titleLabel,
-                    titleView: nil,
-                    direction: .none
-                )
-                if !AppleSpringMotion.reduceMotion {
-                    titleLabel.wantsLayer = true
-                    if let titleLayer = titleLabel.layer {
-                        let fade = CABasicAnimation(keyPath: "opacity")
-                        fade.fromValue = Float(0.0)
-                        fade.toValue = Float(1.0)
-                        fade.duration = 0.14
-                        fade.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
-                        fade.isRemovedOnCompletion = true
-                        titleLayer.add(fade, forKey: "apple.page.fade")
-                    }
-                }
-            } else {
-                AppleSpringMotion.animatePageEntrance(
-                    view: container(for: targetPage),
-                    titleView: titleLabel,
-                    direction: direction
-                )
+            // Standalone NSGlassEffectView keeps SDFLayer inside each card's BackingLayer, so horizontal
+            // page slides stay 100% pixel-locked to glass & specular rims in BOTH Liquid Glass & Classic!
+            let slideDistance: CGFloat = isUsingModularGlassLayout ? 18.0 : 16.0
+            AppleSpringMotion.animatePageEntrance(
+                view: container(for: targetPage),
+                titleView: titleLabel,
+                direction: direction,
+                slideDistance: slideDistance,
+                duration: sharedDuration
+            )
+            // Pop header controls ONLY when visibility flips (depth 0 <-> 1); keep backButton steady during depth 1 <-> 2.
+            if wasBackHidden && !backButton.isHidden {
+                AppleSpringMotion.animateHeaderButtonReveal(button: backButton)
+            }
+            if wasRefreshHidden && !refreshButton.isHidden {
+                AppleSpringMotion.animateHeaderButtonReveal(button: refreshButton)
+            }
+            if wasSettingsHidden && !settingsButton.isHidden {
+                AppleSpringMotion.animateHeaderButtonReveal(button: settingsButton)
             }
         }
     }
@@ -873,7 +856,7 @@ public final class PopoverContentViewController: NSViewController {
     // MARK: - Live Appearance & Data API
 
     /// Updates all floating glass modules, native `.glass` buttons & labels live in O(1) without rebuilding views.
-    public func setAppearance(mode: AppearanceMode, transparency: Double) {
+    public func setAppearance(mode: AppearanceMode, transparency: Double, forceRefresh: Bool = false) {
         let clamped = min(1.0, max(0.0, transparency))
         currentAppearanceMode = mode
         currentTransparency = clamped
@@ -895,7 +878,7 @@ public final class PopoverContentViewController: NSViewController {
         let prevBottom = rootBottomConstraint?.constant ?? -12
 
         glassButtonsEnabled = (mode == .liquidGlass)
-        applyAllAppearanceStyles()
+        applyAllAppearanceStyles(force: forceRefresh)
 
         let geometryChanged = abs((containerWidthConstraint?.constant ?? prevWidth) - prevWidth) > 0.5
             || abs((rootBottomConstraint?.constant ?? prevBottom) - prevBottom) > 0.5
@@ -908,7 +891,17 @@ public final class PopoverContentViewController: NSViewController {
             } else {
                 onAnimatedSizeChanged?()
             }
+            if sliderVisibilityChanged && !transparencySliderSection.isHidden && isPopoverVisible {
+                AppleSpringMotion.animateSliderReveal(view: transparencySliderSection)
+            }
         }
+    }
+
+    /// Cancels any deferred appearance surface-swap timer when the panel starts closing so
+    /// `panel.contentView` is never swapped mid-collapse; pending mode choice flushes cleanly once ordered out.
+    internal func prepareForClose() {
+        pendingAppearanceSwapWorkItem?.cancel()
+        pendingAppearanceSwapWorkItem = nil
     }
 
     public func setDeviceMenuBarVisibility(deviceID: String, visible: Bool) {
@@ -927,11 +920,16 @@ public final class PopoverContentViewController: NSViewController {
             gauge.setAnimationsActive(visible)
         }
         if visible {
-            applyAllAppearanceStyles()
+            applyAllAppearanceStyles(force: false)
         } else {
             pendingAppearanceSwapWorkItem?.cancel()
             pendingAppearanceSwapWorkItem = nil
-            AppleSpringMotion.clearPageAnimations(on: allPageContainers + [titlePillModule])
+            AppleSpringMotion.clearPageAnimations(on: allPageContainers + [titleLabel, backButton, refreshButton, settingsButton, transparencySliderSection])
+            if let pending = pendingAppearanceMode {
+                pendingAppearanceMode = nil
+                store.appearanceMode = pending
+                setAppearance(mode: pending, transparency: store.liquidGlassTransparency, forceRefresh: false)
+            }
         }
     }
 
@@ -1044,7 +1042,7 @@ public final class PopoverContentViewController: NSViewController {
 
         let usageSub = NSTextField(labelWithString: "活跃时长")
         usageSub.font = .systemFont(ofSize: 9.5, weight: .regular)
-        usageSub.textColor = .tertiaryLabelColor
+        usageSub.textColor = NSColor.labelColor.withAlphaComponent(0.60)
 
         usageHeader.addArrangedSubview(usageTitle)
         usageHeader.addArrangedSubview(usageSpacer)
@@ -1504,7 +1502,7 @@ public final class PopoverContentViewController: NSViewController {
         }
     }
 
-    private func applyAllAppearanceStyles() {
+    private func applyAllAppearanceStyles(force: Bool = false) {
         let mode = currentAppearanceMode
         let transparency = currentTransparency
         let useModularGlass = isUsingModularGlassLayout
@@ -1524,29 +1522,29 @@ public final class PopoverContentViewController: NSViewController {
         dashboardFooterSeparator.isHidden = useModularGlass
 
         for module in staticModules {
-            module.setAppearance(mode: mode, transparency: transparency)
+            module.setAppearance(mode: mode, transparency: transparency, force: force)
         }
         for module in dashboardDynamicModules {
-            module.setAppearance(mode: mode, transparency: transparency)
+            module.setAppearance(mode: mode, transparency: transparency, force: force)
         }
         for module in devicesDynamicModules {
-            module.setAppearance(mode: mode, transparency: transparency)
+            module.setAppearance(mode: mode, transparency: transparency, force: force)
         }
         for module in quickDropDynamicModules {
-            module.setAppearance(mode: mode, transparency: transparency)
+            module.setAppearance(mode: mode, transparency: transparency, force: force)
         }
 
         let enabled = glassButtonsEnabled
-        backButton.setGlassEnabled(enabled)
-        refreshButton.setGlassEnabled(enabled)
-        settingsButton.setGlassEnabled(enabled)
-        dashboardQuitButton.setGlassEnabled(enabled)
-        settingsQuitButton.setGlassEnabled(enabled)
+        backButton.setGlassEnabled(enabled, force: force)
+        refreshButton.setGlassEnabled(enabled, force: force)
+        settingsButton.setGlassEnabled(enabled, force: force)
+        dashboardQuitButton.setGlassEnabled(enabled, force: force)
+        settingsQuitButton.setGlassEnabled(enabled, force: force)
         for btn in devicesDynamicGlassButtons {
-            btn.setGlassEnabled(enabled)
+            btn.setGlassEnabled(enabled, force: force)
         }
         for btn in quickDropDynamicGlassButtons {
-            btn.setGlassEnabled(enabled)
+            btn.setGlassEnabled(enabled, force: force)
         }
     }
 
@@ -1559,16 +1557,18 @@ public final class PopoverContentViewController: NSViewController {
     }
 
     private func makeModule(
-        cornerRadius: CGFloat = 20,
+        cornerRadius: CGFloat = 22,
         classicCornerRadius: CGFloat = 12,
         classicShowsCardChrome: Bool = true,
-        interactiveGlass: Bool = false
+        interactiveGlass: Bool = false,
+        opticsTier: GlassOpticsTier = .card
     ) -> AdaptiveGlassModuleView {
         AdaptiveGlassModuleView(
             cornerRadius: cornerRadius,
             classicCornerRadius: classicCornerRadius,
             classicShowsCardChrome: classicShowsCardChrome,
             interactiveGlass: interactiveGlass,
+            opticsTier: opticsTier,
             initialMode: currentAppearanceMode,
             initialTransparency: currentTransparency
         )
@@ -1831,7 +1831,7 @@ public final class PopoverContentViewController: NSViewController {
         targets: [ShareTargetID],
         footnote: String?
     ) -> NSView {
-        let card = makeModule(cornerRadius: 20)
+        let card = makeModule(cornerRadius: 22, opticsTier: .card)
         quickDropDynamicModules.append(card)
         let inner = NSStackView()
         inner.orientation = .vertical
@@ -2054,7 +2054,7 @@ public final class PopoverContentViewController: NSViewController {
     }
 
     private func makeDeviceCard(for snapshot: DeviceSnapshot) -> NSView {
-        let card = makeModule(cornerRadius: 22)
+        let card = makeModule(cornerRadius: 24, opticsTier: .card)
         dashboardDynamicModules.append(card)
 
         let stack = NSStackView()
@@ -2096,7 +2096,7 @@ public final class PopoverContentViewController: NSViewController {
             if let continuousText = estimate.compactContinuousLabel {
                 let continuousLabel = NSTextField(labelWithString: continuousText)
                 continuousLabel.font = .monospacedDigitSystemFont(ofSize: 9.5, weight: .regular)
-                continuousLabel.textColor = .tertiaryLabelColor
+                continuousLabel.textColor = NSColor.labelColor.withAlphaComponent(0.64)
                 continuousLabel.lineBreakMode = .byTruncatingTail
                 continuousLabel.alignment = .center
                 runtimeStack.addArrangedSubview(continuousLabel)
@@ -2104,7 +2104,7 @@ public final class PopoverContentViewController: NSViewController {
             if let realWorldText = estimate.compactRealWorldLabel {
                 let realWorldLabel = NSTextField(labelWithString: realWorldText)
                 realWorldLabel.font = .monospacedDigitSystemFont(ofSize: 9.5, weight: .regular)
-                realWorldLabel.textColor = .tertiaryLabelColor
+                realWorldLabel.textColor = NSColor.labelColor.withAlphaComponent(0.64)
                 realWorldLabel.lineBreakMode = .byTruncatingTail
                 realWorldLabel.alignment = .center
                 runtimeStack.addArrangedSubview(realWorldLabel)
@@ -2114,7 +2114,7 @@ public final class PopoverContentViewController: NSViewController {
         } else if snapshot.state == .online && !snapshot.isCharging {
             let learningLabel = NSTextField(labelWithString: "统计耗电中")
             learningLabel.font = .systemFont(ofSize: 9.5, weight: .regular)
-            learningLabel.textColor = .tertiaryLabelColor
+            learningLabel.textColor = NSColor.labelColor.withAlphaComponent(0.64)
             learningLabel.alignment = .center
             stack.addArrangedSubview(learningLabel)
             card.toolTip = "\(snapshot.descriptor.transportLabel) · \(snapshot.descriptor.usbIdentifier)\n收集到有效电量下降后将估算连续使用时长，跨日后自动估算实际待机时长"
@@ -2133,7 +2133,7 @@ public final class PopoverContentViewController: NSViewController {
     }
 
     private func makeManagedDeviceRow(for snapshot: DeviceSnapshot) -> NSView {
-        let card = makeModule(cornerRadius: 18)
+        let card = makeModule(cornerRadius: 20, opticsTier: .card)
         devicesDynamicModules.append(card)
 
         let row = NSStackView()
@@ -2333,21 +2333,25 @@ public final class PopoverContentViewController: NSViewController {
         pendingAppearanceSwapWorkItem = nil
 
         guard deferSurfaceSwap else {
+            pendingAppearanceMode = nil
             store.appearanceMode = mode
             setAppearance(mode: mode, transparency: store.liquidGlassTransparency)
             return
         }
 
-        // Let Apple's native macOS 27 NSSegmentedControl sliding glass pill animation run cleanly
-        // uninterrupted (~190ms) BEFORE reparenting panel.contentView / glass modules.
+        // Persist intent in `pendingAppearanceMode` so closing before 160ms never loses the click;
+        // let Apple's native macOS 27 NSSegmentedControl sliding glass pill complete (~160ms) before swap.
+        pendingAppearanceMode = mode
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.pendingAppearanceSwapWorkItem = nil
-            self.store.appearanceMode = mode
-            self.setAppearance(mode: mode, transparency: self.store.liquidGlassTransparency)
+            guard let targetMode = self.pendingAppearanceMode else { return }
+            self.pendingAppearanceMode = nil
+            self.store.appearanceMode = targetMode
+            self.setAppearance(mode: targetMode, transparency: self.store.liquidGlassTransparency)
         }
         pendingAppearanceSwapWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.19, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16, execute: work)
     }
 
     @objc private func handleGlassSliderChanged(_ sender: NSSlider) {

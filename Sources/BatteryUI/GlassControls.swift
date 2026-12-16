@@ -11,22 +11,31 @@ public enum PageTransitionDirection: Equatable {
 /// Pure QuartzCore motion helpers modeled after Apple Control Center spring physics.
 ///
 /// Key invariants:
-/// - **Never mutates `layer.anchorPoint`**: centered scaling uses affine `T(+c) * S(s) * T(-c)`
-///   matrices, which decompose cleanly in Core Animation even during spring overshoot (> 1.0).
-/// - **Interruptible**: reads the live `presentation()` transform when starting a new press or rebound.
-/// - **Zero idle GPU**: sets the model value immediately and uses `isRemovedOnCompletion = true`
+/// - **Never mutates `layer.anchorPoint`**: pivot/centered scaling uses affine `T(+p) * S(s) * T(-p)`
+///   matrices, which decompose cleanly in Core Animation even during spring motion.
+/// - **Interruptible**: reads the live `presentation()` transform when interrupting collapse, press, or rebound.
+/// - **Zero idle GPU**: sets final model values immediately and uses `isRemovedOnCompletion = true`
 ///   so zero animations remain on any layer once settled.
+/// - **Zero group-alpha darkening**: open/close/page transforms NEVER set `layer.opacity < 1` on containers
+///   holding macOS 27 SwiftUI-hosted `NSSwitch` / `NSSegmentedControl`; window alpha fades atomically.
 /// - **Reduce Motion aware**: respects `accessibilityDisplayShouldReduceMotion` across all helpers.
 internal enum AppleSpringMotion {
     private static let scaleAnimationKey = "apple.spring.scale"
     private static let pageSlideAnimationKey = "apple.page.slide"
     private static let pageFadeAnimationKey = "apple.page.fade"
     private static let bloomTransformKey = "apple.bloom.transform"
-    private static let bloomOpacityKey = "apple.bloom.opacity"
-    private static let moduleStaggerKey = "apple.bloom.stagger"
+    private static let headerPopTransformKey = "apple.header.pop.transform"
+    private static let headerPopOpacityKey = "apple.header.pop.opacity"
+    private static let sliderRevealKey = "apple.slider.reveal"
 
     static var reduceMotion: Bool {
         NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+
+    /// Distance-adaptive Control Center duration shared by panel height morph and page slide.
+    static func sharedNavigationDuration(forHeightDelta delta: CGFloat) -> TimeInterval {
+        if reduceMotion { return 0.12 }
+        return min(0.26, max(0.20, 0.18 + Double(abs(delta)) / 1100.0))
     }
 
     static func centeredScaleTransform(for bounds: CGRect, scale: CGFloat) -> CATransform3D {
@@ -50,81 +59,49 @@ internal enum AppleSpringMotion {
         return t
     }
 
-    /// Apple macOS 27 Control Center spring bloom emerging directly from the menu bar anchor point.
+    /// Unified Apple macOS 27 Control Center spring bloom emerging directly from the clicked
+    /// menu bar icon pivot (`scale 0.915, dy +4 -> Identity`, damping ratio `ζ ≈ 0.88`, zero overshoot clip).
+    /// Opacity is driven atomically at the `NSWindow` level (`panel.animator().alphaValue`).
     static func animateControlCenterBloom(
         view: NSView,
         pivot: CGPoint,
-        staggeredModules: [NSView] = []
+        interruptFromLive: Bool = false
     ) {
         view.wantsLayer = true
         guard let layer = view.layer else { return }
 
+        let fromTransform: CATransform3D
+        if interruptFromLive, let live = layer.presentation()?.transform {
+            fromTransform = live
+        } else {
+            fromTransform = pivotScaleTranslateTransform(pivot: pivot, scale: 0.915, dy: 4.0)
+        }
+
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         layer.removeAnimation(forKey: bloomTransformKey)
-        layer.removeAnimation(forKey: bloomOpacityKey)
         layer.transform = CATransform3DIdentity
         layer.opacity = 1.0
         CATransaction.commit()
 
-        if reduceMotion {
-            let fade = CABasicAnimation(keyPath: "opacity")
-            fade.fromValue = Float(0.0)
-            fade.toValue = Float(1.0)
-            fade.duration = 0.11
-            fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            fade.isRemovedOnCompletion = true
-            layer.add(fade, forKey: bloomOpacityKey)
-            return
-        }
-
-        let startTransform = pivotScaleTranslateTransform(pivot: pivot, scale: 0.85, dy: 14)
+        guard !reduceMotion else { return }
 
         let spring = CASpringAnimation(keyPath: "transform")
-        spring.fromValue = NSValue(caTransform3D: startTransform)
+        spring.fromValue = NSValue(caTransform3D: fromTransform)
         spring.toValue = NSValue(caTransform3D: CATransform3DIdentity)
-        spring.mass = 0.72
-        spring.stiffness = 380
-        spring.damping = 23.5
-        spring.initialVelocity = 1.8
-        spring.duration = max(0.28, spring.settlingDuration)
+        spring.mass = 0.80
+        spring.stiffness = 505
+        spring.damping = 35.4 // ζ ≈ 0.88 -> crisp settle with zero shadow-clipping overshoot
+        spring.initialVelocity = 0.0
+        spring.duration = max(0.26, spring.settlingDuration)
         spring.isRemovedOnCompletion = true
         layer.add(spring, forKey: bloomTransformKey)
-
-        let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = Float(0.0)
-        fade.toValue = Float(1.0)
-        fade.duration = 0.15
-        fade.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
-        fade.isRemovedOnCompletion = true
-        layer.add(fade, forKey: bloomOpacityKey)
-
-        // Subtle Control Center staggered unfurl across top-level floating modules (< 60ms total stagger)
-        let now = CACurrentMediaTime()
-        let visibleModules = staggeredModules.filter { !$0.isHidden }
-        for (index, module) in visibleModules.prefix(5).enumerated() where index > 0 {
-            module.wantsLayer = true
-            guard let mLayer = module.layer else { continue }
-            mLayer.removeAnimation(forKey: moduleStaggerKey)
-
-            let delay = CFTimeInterval(index) * 0.015
-            let slide = CASpringAnimation(keyPath: "transform.translation.y")
-            slide.fromValue = CGFloat(8.0)
-            slide.toValue = CGFloat(0.0)
-            slide.mass = 0.75
-            slide.stiffness = 360
-            slide.damping = 26
-            slide.beginTime = now + delay
-            slide.fillMode = .backwards
-            slide.duration = max(0.24, slide.settlingDuration)
-            slide.isRemovedOnCompletion = true
-            mLayer.add(slide, forKey: moduleStaggerKey)
-        }
     }
 
-    /// Apple macOS 27 Control Center collapse animation retracting cleanly back into the menu bar anchor.
-    /// Sets model `opacity = 0` & `transform = endTransform` before running so there is ZERO 1-frame flash
-    /// before `completion` orders the panel out.
+    /// Symmetric Apple Control Center collapse retracting cleanly back into the menu bar anchor.
+    /// Uses snappy `ease-out` (`(0.23, 1, 0.32, 1)`, `0.15s`) — NEVER sluggish `ease-in` — and sets
+    /// the final model transform before committing so zero 1-frame flash occurs before `orderOut`.
+    /// Opacity is driven atomically at the `NSWindow` level (`panel.animator().alphaValue`).
     static func animateControlCenterCollapse(
         view: NSView,
         pivot: CGPoint,
@@ -136,39 +113,25 @@ internal enum AppleSpringMotion {
             return
         }
 
-        let fromTransform = layer.presentation()?.transform ?? layer.transform
-        let fromOpacity = layer.presentation()?.opacity ?? layer.opacity
-
         if reduceMotion {
             CATransaction.begin()
-            CATransaction.setCompletionBlock(completion)
             CATransaction.setDisableActions(true)
             layer.removeAnimation(forKey: bloomTransformKey)
-            layer.removeAnimation(forKey: bloomOpacityKey)
-            layer.opacity = 0.0
-            CATransaction.setDisableActions(false)
-
-            let fade = CABasicAnimation(keyPath: "opacity")
-            fade.fromValue = Float(fromOpacity)
-            fade.toValue = Float(0.0)
-            fade.duration = 0.10
-            fade.timingFunction = CAMediaTimingFunction(name: .easeIn)
-            fade.isRemovedOnCompletion = true
-            layer.add(fade, forKey: bloomOpacityKey)
+            layer.transform = CATransform3DIdentity
             CATransaction.commit()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.10, execute: completion)
             return
         }
 
-        let endTransform = pivotScaleTranslateTransform(pivot: pivot, scale: 0.88, dy: 10)
-        let timing = CAMediaTimingFunction(controlPoints: 0.32, 0.0, 0.67, 0.0)
+        let fromTransform = layer.presentation()?.transform ?? layer.transform
+        let endTransform = pivotScaleTranslateTransform(pivot: pivot, scale: 0.92, dy: 4.0)
+        let timing = CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
 
         CATransaction.begin()
         CATransaction.setCompletionBlock(completion)
         CATransaction.setDisableActions(true)
         layer.removeAnimation(forKey: bloomTransformKey)
-        layer.removeAnimation(forKey: bloomOpacityKey)
         layer.transform = endTransform
-        layer.opacity = 0.0
         CATransaction.setDisableActions(false)
 
         let scaleAnim = CABasicAnimation(keyPath: "transform")
@@ -178,31 +141,16 @@ internal enum AppleSpringMotion {
         scaleAnim.timingFunction = timing
         scaleAnim.isRemovedOnCompletion = true
         layer.add(scaleAnim, forKey: bloomTransformKey)
-
-        let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = Float(fromOpacity)
-        fade.toValue = Float(0.0)
-        fade.duration = 0.14
-        fade.timingFunction = timing
-        fade.isRemovedOnCompletion = true
-        layer.add(fade, forKey: bloomOpacityKey)
         CATransaction.commit()
     }
 
-    static func clearBloomAnimations(on view: NSView, modules: [NSView] = []) {
+    static func clearBloomAnimations(on view: NSView) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         if let layer = view.layer {
             layer.removeAnimation(forKey: bloomTransformKey)
-            layer.removeAnimation(forKey: bloomOpacityKey)
             layer.transform = CATransform3DIdentity
             layer.opacity = 1.0
-        }
-        for module in modules {
-            if let mLayer = module.layer {
-                mLayer.removeAnimation(forKey: moduleStaggerKey)
-                mLayer.transform = CATransform3DIdentity
-            }
         }
         CATransaction.commit()
     }
@@ -228,20 +176,20 @@ internal enum AppleSpringMotion {
         let anim = CABasicAnimation(keyPath: "transform")
         anim.fromValue = NSValue(caTransform3D: fromTransform)
         anim.toValue = NSValue(caTransform3D: targetTransform)
-        anim.duration = 0.095
+        anim.duration = 0.090
         anim.timingFunction = CAMediaTimingFunction(controlPoints: 0.25, 1.0, 0.5, 1.0)
         anim.isRemovedOnCompletion = true
         layer.add(anim, forKey: scaleAnimationKey)
     }
 
-    /// Lively Apple Control Center "Q-弹" spring rebound on release or drag-target hover pop.
+    /// Refined Apple Control Center "Q-弹" spring rebound (`ζ ≈ 0.70`, single crisp tactile pop).
     static func animateRebound(
         view: NSView,
         toScale targetScale: CGFloat = 1.0,
-        mass: CGFloat = 0.78,
-        stiffness: CGFloat = 380,
-        damping: CGFloat = 15.5,
-        initialVelocity: CGFloat = 2.0
+        mass: CGFloat = 0.72,
+        stiffness: CGFloat = 460,
+        damping: CGFloat = 25.5,
+        initialVelocity: CGFloat = 1.4
     ) {
         view.wantsLayer = true
         guard let layer = view.layer else { return }
@@ -293,12 +241,15 @@ internal enum AppleSpringMotion {
         CATransaction.commit()
     }
 
-    /// Synchronized directional slide + opacity crossfade for Control Center page navigation.
-    /// Uses a critically damped spring (`damping: 32`) so text settles crisply with zero jitter.
+    /// Synchronized directional horizontal slide for Control Center page navigation (BOTH Liquid Glass & Classic).
+    /// Shares the exact duration and `(0.22, 1.0, 0.36, 1.0)` curve as `panel.animator().setFrame`.
+    /// Never sets `opacity < 1` on `view` so macOS 27 `NSSegmentedControl`/`NSSwitch` stay crisp.
     static func animatePageEntrance(
         view: NSView,
         titleView: NSView?,
-        direction: PageTransitionDirection
+        direction: PageTransitionDirection,
+        slideDistance: CGFloat = 18.0,
+        duration: TimeInterval = 0.22
     ) {
         clearPageAnimations(on: titleView.map { [view, $0] } ?? [view])
         guard direction != .none else { return }
@@ -308,30 +259,26 @@ internal enum AppleSpringMotion {
         guard let contentLayer = view.layer else { return }
 
         if reduceMotion {
-            let fade = CABasicAnimation(keyPath: "opacity")
-            fade.fromValue = Float(0.0)
-            fade.toValue = Float(1.0)
-            fade.duration = 0.11
-            fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            fade.isRemovedOnCompletion = true
-            contentLayer.add(fade, forKey: pageFadeAnimationKey)
-            titleView?.layer?.add(fade, forKey: pageFadeAnimationKey)
+            if let titleLayer = titleView?.layer {
+                let fade = CABasicAnimation(keyPath: "opacity")
+                fade.fromValue = Float(0.0)
+                fade.toValue = Float(1.0)
+                fade.duration = 0.11
+                fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                fade.isRemovedOnCompletion = true
+                titleLayer.add(fade, forKey: pageFadeAnimationKey)
+            }
             return
         }
 
-        let dx: CGFloat = (direction == .forward) ? 16.0 : -16.0
+        let sharedCurve = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+        let dx: CGFloat = (direction == .forward) ? slideDistance : -slideDistance
 
-        // Avoid layer-level `opacity < 1.0` over the content container because macOS 27 SwiftUI-hosted
-        // glass controls (`AppKitSegmentedControl`, `AppKitSwitch`) darken transiently under group alpha.
-        // Pure critically-damped horizontal slide keeps native glass controls crisp on every single frame.
-        let slide = CASpringAnimation(keyPath: "transform.translation.x")
+        let slide = CABasicAnimation(keyPath: "transform.translation.x")
         slide.fromValue = dx
         slide.toValue = CGFloat(0.0)
-        slide.mass = 0.85
-        slide.stiffness = 360
-        slide.damping = 32
-        slide.initialVelocity = 0.0
-        slide.duration = max(0.20, slide.settlingDuration)
+        slide.duration = duration
+        slide.timingFunction = sharedCurve
         slide.isRemovedOnCompletion = true
         contentLayer.add(slide, forKey: pageSlideAnimationKey)
 
@@ -345,13 +292,63 @@ internal enum AppleSpringMotion {
             titleLayer.add(titleFade, forKey: pageFadeAnimationKey)
 
             let titleSlide = CABasicAnimation(keyPath: "transform.translation.x")
-            titleSlide.fromValue = dx * 0.45
+            titleSlide.fromValue = (direction == .forward) ? CGFloat(10.0) : CGFloat(-10.0)
             titleSlide.toValue = CGFloat(0.0)
-            titleSlide.duration = 0.19
-            titleSlide.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
+            titleSlide.duration = 0.20
+            titleSlide.timingFunction = sharedCurve
             titleSlide.isRemovedOnCompletion = true
             titleLayer.add(titleSlide, forKey: pageSlideAnimationKey)
         }
+    }
+
+    /// Subtle pop-in for header controls (`backButton`, `refreshButton`, `settingsButton`) ONLY when
+    /// their visibility flips (`depth 0 <-> 1`). Keeps `backButton` rock-steady during `depth 1 <-> 2`.
+    static func animateHeaderButtonReveal(button: NSView) {
+        button.wantsLayer = true
+        guard let layer = button.layer else { return }
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.removeAnimation(forKey: headerPopTransformKey)
+        layer.removeAnimation(forKey: headerPopOpacityKey)
+        layer.transform = CATransform3DIdentity
+        layer.opacity = 1.0
+        CATransaction.commit()
+
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = Float(0.0)
+        fade.toValue = Float(1.0)
+        fade.duration = reduceMotion ? 0.10 : 0.16
+        fade.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
+        fade.isRemovedOnCompletion = true
+        layer.add(fade, forKey: headerPopOpacityKey)
+
+        guard !reduceMotion, button.bounds.width > 0, button.bounds.height > 0 else { return }
+
+        let pop = CABasicAnimation(keyPath: "transform")
+        pop.fromValue = NSValue(caTransform3D: centeredScaleTransform(for: button.bounds, scale: 0.86))
+        pop.toValue = NSValue(caTransform3D: CATransform3DIdentity)
+        pop.duration = 0.16
+        pop.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
+        pop.isRemovedOnCompletion = true
+        layer.add(pop, forKey: headerPopTransformKey)
+    }
+
+    /// Smooth downward glide for revealing the Liquid Glass transparency slider section
+    /// (+6pt in unflipped AppKit Y-up coordinates starts tucked right under the segmented control).
+    static func animateSliderReveal(view: NSView) {
+        guard !reduceMotion else { return }
+        view.wantsLayer = true
+        guard let layer = view.layer else { return }
+        layer.removeAnimation(forKey: sliderRevealKey)
+
+        let slide = CABasicAnimation(keyPath: "transform.translation.y")
+        slide.fromValue = CGFloat(6.0)
+        slide.toValue = CGFloat(0.0)
+        slide.duration = 0.20
+        slide.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+        slide.isRemovedOnCompletion = true
+        layer.add(slide, forKey: sliderRevealKey)
     }
 
     static func clearPageAnimations(on views: [NSView]) {
@@ -361,6 +358,9 @@ internal enum AppleSpringMotion {
             guard let layer = view.layer else { continue }
             layer.removeAnimation(forKey: pageSlideAnimationKey)
             layer.removeAnimation(forKey: pageFadeAnimationKey)
+            layer.removeAnimation(forKey: headerPopTransformKey)
+            layer.removeAnimation(forKey: headerPopOpacityKey)
+            layer.removeAnimation(forKey: sliderRevealKey)
             layer.opacity = 1.0
             layer.transform = CATransform3DIdentity
         }
@@ -369,8 +369,8 @@ internal enum AppleSpringMotion {
 }
 
 /// Native macOS 26+ Liquid Glass action button (`NSButton.BezelStyle.glass`, `.circle` / `.capsule`)
-/// with portable runtime bridging for macOS 15 CI compilation, seamless 0% classic fallback, and
-/// Apple Control Center Q-弹 spring press/release physics.
+/// with portable runtime bridging for macOS 15 CI compilation, subtle Classic Frosted hover pill,
+/// and refined Apple Control Center Q-弹 spring press/release physics.
 internal final class GlassActionButton: NSButton {
     enum Shape {
         case circle(diameter: CGFloat)
@@ -393,6 +393,8 @@ internal final class GlassActionButton: NSButton {
     private let shape: Shape
     private let isAccent: Bool
     private var glassEnabled: Bool
+    private var isHovered: Bool = false
+    private var trackingArea: NSTrackingArea?
 
     internal var isUsingNativeGlassBezelForTesting: Bool {
         isBordered && bezelStyle.rawValue == Self.nativeGlassBezelRawValue
@@ -463,16 +465,49 @@ internal final class GlassActionButton: NSButton {
         fatalError("init(coder:) has not been implemented")
     }
 
+    deinit {
+        if let trackingArea {
+            removeTrackingArea(trackingArea)
+        }
+    }
+
     override var isHidden: Bool {
         didSet {
             if isHidden {
+                isHovered = false
                 AppleSpringMotion.resetScaleImmediately(view: self)
+                updateClassicHoverBackdrop()
             }
         }
     }
 
-    func setGlassEnabled(_ enabled: Bool) {
-        guard glassEnabled != enabled else { return }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = trackingArea {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        updateClassicHoverBackdrop()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        updateClassicHoverBackdrop()
+    }
+
+    func setGlassEnabled(_ enabled: Bool, force: Bool = false) {
+        guard force || glassEnabled != enabled else { return }
         glassEnabled = enabled
         applyBezelStyle()
     }
@@ -488,20 +523,53 @@ internal final class GlassActionButton: NSButton {
             return
         }
         let squishScale: CGFloat
+        let reboundMass: CGFloat
+        let reboundStiffness: CGFloat
+        let reboundDamping: CGFloat
+        let reboundVelocity: CGFloat
         switch shape {
         case .circle:
-            squishScale = 0.91
+            squishScale = 0.935
+            reboundMass = 0.68
+            reboundStiffness = 480
+            reboundDamping = 23.8 // ζ ≈ 0.66
+            reboundVelocity = 1.6
         case .capsule:
-            squishScale = 0.95
+            squishScale = 0.960
+            reboundMass = 0.72
+            reboundStiffness = 460
+            reboundDamping = 25.0 // ζ ≈ 0.69
+            reboundVelocity = 1.4
         }
 
         AppleSpringMotion.animateSquish(view: self, scale: squishScale)
         super.mouseDown(with: event)
 
         if !isHidden && window != nil {
-            AppleSpringMotion.animateRebound(view: self, toScale: 1.0)
+            AppleSpringMotion.animateRebound(
+                view: self,
+                toScale: 1.0,
+                mass: reboundMass,
+                stiffness: reboundStiffness,
+                damping: reboundDamping,
+                initialVelocity: reboundVelocity
+            )
         } else {
             AppleSpringMotion.resetScaleImmediately(view: self)
+        }
+    }
+
+    private func updateClassicHoverBackdrop() {
+        guard !isUsingNativeGlassBezelForTesting else {
+            layer?.backgroundColor = NSColor.clear.cgColor
+            return
+        }
+        layer?.cornerRadius = min(bounds.width, bounds.height) / 2.0
+        layer?.cornerCurve = .continuous
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = isHovered
+                ? NSColor.labelColor.withAlphaComponent(0.075).cgColor
+                : NSColor.clear.cgColor
         }
     }
 
@@ -525,10 +593,12 @@ internal final class GlassActionButton: NSButton {
             }
             // Nil tint lets Apple's native glass control adapt contrast dynamically against live glass.
             contentTintColor = isAccent ? .controlAccentColor : nil
+            layer?.backgroundColor = NSColor.clear.cgColor
         } else {
             isBordered = false
             bezelStyle = .inline
             contentTintColor = isAccent ? .controlAccentColor : .secondaryLabelColor
+            updateClassicHoverBackdrop()
         }
     }
 }

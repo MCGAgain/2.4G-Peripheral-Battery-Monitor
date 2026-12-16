@@ -418,8 +418,10 @@ final class PopoverAndIntegrationsTests: XCTestCase {
         let expectNativeGlass = LiquidGlassSurfaceView.supportsNativeLiquidGlass
             && !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
         if expectNativeGlass {
-            XCTAssertTrue(panel.isUsingNativeLiquidGlassForTesting, "Liquid Glass mode on macOS 26+ must mount NSGlassEffectContainerView")
-            XCTAssertTrue(vc.areModuleCardsUsingNativeGlassForTesting, "Each Control Center module card must render as its own NSGlassEffectView")
+            XCTAssertTrue(panel.isUsingNativeLiquidGlassForTesting, "Liquid Glass mode on macOS 26+ must mount standalone transparent glass surface")
+            XCTAssertFalse(panel.usesGlassContainerForTesting, "Liquid Glass must NOT wrap modules in NSGlassEffectContainerView (prevents CALayer text-vs-glass detachment)")
+            XCTAssertTrue(vc.areModuleCardsUsingNativeGlassForTesting, "Each Control Center module card must render as its own standalone NSGlassEffectView")
+            XCTAssertTrue(vc.areModuleCardsUsingSpecularOpticsForTesting, "Each Control Center Liquid Glass module must activate 4-layer Fresnel specular optics")
             XCTAssertTrue(vc.isHeaderUsingNativeGlassButtonsForTesting, "Liquid Glass mode must use native .glass header buttons")
             XCTAssertTrue(vc.isQuitButtonUsingNativeGlassForTesting, "Liquid Glass mode must use native .glass capsule buttons")
         }
@@ -446,6 +448,7 @@ final class PopoverAndIntegrationsTests: XCTestCase {
         XCTAssertFalse(vc.isTransparencySliderVisibleForTesting, "Classic Frosted mode must hide Liquid Glass transparency slider")
         XCTAssertFalse(panel.isUsingNativeLiquidGlassForTesting, "Classic Frosted mode must switch cleanly to BorderedVibrancyView")
         XCTAssertFalse(vc.areModuleCardsUsingNativeGlassForTesting, "Classic Frosted mode must disable per-card NSGlassEffectView")
+        XCTAssertFalse(vc.areModuleCardsUsingSpecularOpticsForTesting, "Classic Frosted mode must hide Liquid Glass specular optics")
         XCTAssertTrue(panel.panelContentViewIsSurfaceForTesting, "BorderedVibrancyView must be mounted directly as panel.contentView so maskImage clips window shadow")
         XCTAssertFalse(vc.isHeaderUsingNativeGlassButtonsForTesting, "Classic Frosted mode must revert buttons to classic style")
         XCTAssertFalse(vc.isQuitButtonUsingNativeGlassForTesting)
@@ -648,5 +651,130 @@ final class PopoverAndIntegrationsTests: XCTestCase {
 
         XCTAssertNil(weakVC, "PopoverContentViewController must deallocate cleanly after Liquid Glass sweeps")
         XCTAssertNil(weakPanel, "FloatingPanelController (and LiquidGlassSurfaceView) must deallocate with zero retain cycles")
+    }
+
+    func testTransparentGapGlobalClickBackdropClickAndResignAutoDismissWithAnchorExemption() {
+        let store = makeIsolatedStore()
+        let vc = PopoverContentViewController(
+            store: store,
+            onRefresh: {},
+            onToggleLoginItem: { _ in true },
+            loginItemStatus: { (false, nil) },
+            onQuit: {}
+        )
+        let panel = FloatingPanelController(contentViewController: vc)
+
+        // 1. Clicking a point INSIDE panel.frame that passed through alpha==0 to another app MUST close panel
+        panel.showForTesting()
+        let frame = panel.panelFrameForTesting
+        let insideGapPoint = NSPoint(x: frame.midX, y: frame.midY)
+        XCTAssertTrue(
+            panel.handleGlobalClickForTesting(at: insideGapPoint, anchorFrame: nil),
+            "Global click passed through transparent gap inside panel.frame must dismiss panel to prevent subdued non-glass cards"
+        )
+        XCTAssertFalse(panel.isShown)
+
+        // 2. Clicking anchorButton itself must NOT close via global monitor (toggle handles it)
+        panel.showForTesting()
+        let anchorRect = NSRect(x: 900, y: 880, width: 60, height: 24)
+        XCTAssertFalse(panel.handleGlobalClickForTesting(at: NSPoint(x: 920, y: 890), anchorFrame: anchorRect))
+        XCTAssertTrue(panel.isShown)
+
+        // 3. Resign while pressing mouse down on anchorButton must be exempted (prevents StatusItem mouseUp double-toggle!)
+        panel.handleResignEventForTesting(mouseInAnchor: true, mousePressed: true)
+        XCTAssertTrue(panel.isShown, "Resign on anchorButton mouseDown must not close before mouseUp toggle")
+
+        // 4. Resign anywhere else (transparent gap click, Cmd-Tab, other app) must close immediately
+        panel.handleResignEventForTesting(mouseInAnchor: false, mousePressed: false)
+        XCTAssertFalse(panel.isShown, "App/window resign must dismiss panel cleanly instead of leaving flat gray subdued glass")
+
+        // 5. Shadow-halo backdrop click inside our window must close cleanly
+        panel.showForTesting()
+        panel.triggerBackdropClickForTesting()
+        XCTAssertFalse(panel.isShown, "Clicking transparent shadow halo or inter-card air gap must close panel")
+    }
+
+    func testControlCenterGlassOpticsNonLinearTintSpecularGainAndIncreaseContrastFloor() {
+        // 100% transparency -> zero tint veil, peak specular gain (1.05)
+        XCTAssertEqual(ControlCenterGlassStyle.tintAlpha(transparency: 1.0, isDark: true, increaseContrast: false), 0.0, accuracy: 0.001)
+        XCTAssertEqual(ControlCenterGlassStyle.tintAlpha(transparency: 1.0, isDark: false, increaseContrast: false), 0.0, accuracy: 0.001)
+        XCTAssertEqual(ControlCenterGlassStyle.specularGain(transparency: 1.0), 1.05, accuracy: 0.001)
+
+        // 75% default transparency -> crisp subtle obsidian/porcelain veil (not muddy linear gray)
+        let dark75 = ControlCenterGlassStyle.tintAlpha(transparency: 0.75, isDark: true, increaseContrast: false)
+        XCTAssertLessThan(dark75, 0.08)
+        XCTAssertGreaterThan(dark75, 0.04)
+        XCTAssertEqual(ControlCenterGlassStyle.specularGain(transparency: 0.75), 0.95, accuracy: 0.001)
+
+        // 0% transparency -> high-contrast smoked glass while keeping satin specular sheen (0.65)
+        XCTAssertEqual(ControlCenterGlassStyle.tintAlpha(transparency: 0.0, isDark: true, increaseContrast: false), 0.40, accuracy: 0.001)
+        XCTAssertEqual(ControlCenterGlassStyle.tintAlpha(transparency: 0.0, isDark: false, increaseContrast: false), 0.52, accuracy: 0.001)
+        XCTAssertEqual(ControlCenterGlassStyle.specularGain(transparency: 0.0), 0.65, accuracy: 0.001)
+
+        // Increase Contrast accessibility enforces veil floor even at 100% slider
+        XCTAssertGreaterThanOrEqual(ControlCenterGlassStyle.tintAlpha(transparency: 1.0, isDark: true, increaseContrast: true), 0.38)
+        XCTAssertGreaterThanOrEqual(ControlCenterGlassStyle.tintAlpha(transparency: 1.0, isDark: false, increaseContrast: true), 0.48)
+    }
+
+    func testTransparentHostHitTestsCardsVsAirGapsAndClassicVibrancyTracksLiveDarkLightSwitch() {
+        let store = makeIsolatedStore()
+        store.applyPollResults(
+            [DriverPollResult(descriptor: keyboard, reading: .online(level: 72))],
+            attachedReceiverKeys: [keyboard.receiverKey],
+            at: Date()
+        )
+        let vc = PopoverContentViewController(
+            store: store,
+            onRefresh: {},
+            onToggleLoginItem: { _ in true },
+            loginItemStatus: { (false, nil) },
+            onQuit: {}
+        )
+        let panel = FloatingPanelController(
+            contentViewController: vc,
+            initialAppearanceMode: .liquidGlass,
+            initialGlassTransparency: 0.75
+        )
+        panel.showForTesting()
+
+        let expectNativeGlass = LiquidGlassSurfaceView.supportsNativeLiquidGlass
+            && !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        if expectNativeGlass {
+            let host = panel.transparentHostViewForTesting
+            host.layoutSubtreeIfNeeded()
+            // Outer transparent shadow gutter corner (2, 2) must NOT register as a card/control
+            XCTAssertFalse(
+                host.isPointOnCardOrControl(NSPoint(x: 2, y: 2)),
+                "Outer transparent shadow gutter must register as backdrop click to dismiss panel"
+            )
+            // Center of panel hits a visible module card -> MUST stay open
+            XCTAssertTrue(
+                host.isPointOnCardOrControl(NSPoint(x: host.bounds.midX, y: host.bounds.midY)),
+                "Clicking inside a visible glass card must NOT dismiss panel"
+            )
+            // Specular optics layers must sync Retina backing scale (>= 1.0, 2.0 on Retina Macs)
+            let expectedScale = NSScreen.main?.backingScaleFactor ?? 2.0
+            XCTAssertEqual(vc.moduleOpticsContentsScaleForTesting, expectedScale, accuracy: 0.01)
+        }
+
+        // Switch to Classic Frosted and verify live Aqua <-> DarkAqua changes propagate via BorderedVibrancyView
+        panel.setAppearance(mode: .classicFrosted, transparency: 0.75)
+        let vibrancy = panel.classicVibrancyViewForTesting
+        vibrancy.appearance = NSAppearance(named: .aqua)
+        vibrancy.viewDidChangeEffectiveAppearance()
+        XCTAssertEqual(
+            panel.contentContainerAppearanceNameForTesting,
+            .aqua,
+            "Classic Frosted contentContainer must track live Light Mode switches via root BorderedVibrancyView"
+        )
+        vibrancy.appearance = NSAppearance(named: .darkAqua)
+        vibrancy.viewDidChangeEffectiveAppearance()
+        XCTAssertEqual(
+            panel.contentContainerAppearanceNameForTesting,
+            .darkAqua,
+            "Classic Frosted contentContainer must track live Dark Mode switches via root BorderedVibrancyView"
+        )
+
+        panel.close()
     }
 }

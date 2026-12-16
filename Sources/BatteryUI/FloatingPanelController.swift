@@ -26,8 +26,11 @@ internal final class NonActivatingPanel: NSPanel {
 }
 
 /// Manages a native Apple-style borderless floating popover anchored cleanly beneath the menu bar item.
-/// Mounts the active surface (`NSGlassEffectView` or `BorderedVibrancyView`) directly as `panel.contentView`
-/// for pixel-accurate rounded shadows, synchronized Control Center page height morphing, and zero idle GPU.
+/// Uses Approach A (Hybrid Native Architecture):
+/// - **Liquid Glass (macOS 26+)**: standalone `NSGlassEffectView` modules inside a plain transparent root +
+///   `animationRootView`, enabling 100%-locked anchor-pivot scale bloom/collapse, page slides, and Q-弹 presses.
+/// - **Classic Frosted (and macOS 13–15)**: native `BorderedVibrancyView` (`maskImage` + WindowServer shadow)
+///   with smooth atomic glide+fade open/close and exact `0.00pt` card parity across mode switches.
 public final class FloatingPanelController {
     internal let activatesOnOpenForEscHandling = true
 
@@ -35,13 +38,16 @@ public final class FloatingPanelController {
     private let surfaceHost: PanelSurfaceHost
     private let scrollView: NSScrollView
     private let contentController: PopoverContentViewController
-    private var anchorButton: NSStatusBarButton?
+    private weak var anchorButton: NSStatusBarButton?
     private var previousFrontmostApp: NSRunningApplication?
     private var globalClickMonitor: Any?
     private var localKeyMonitor: Any?
+    private var resignActiveObserver: NSObjectProtocol?
+    private var resignKeyObserver: NSObjectProtocol?
     private var isClosing: Bool = false
     private var animationGeneration: UInt64 = 0
     private var lockedClassicOriginX: CGFloat?
+    private var lastAnchorPivot: CGPoint?
     private var lastAppliedShadowInset: CGFloat = 0
 
     internal var vibrancyMaskImageForTesting: NSImage? {
@@ -50,6 +56,10 @@ public final class FloatingPanelController {
 
     internal var isUsingNativeLiquidGlassForTesting: Bool {
         surfaceHost.isUsingNativeLiquidGlassForTesting
+    }
+
+    internal var usesGlassContainerForTesting: Bool {
+        surfaceHost.usesGlassContainerForTesting
     }
 
     internal var panelContentViewIsSurfaceForTesting: Bool {
@@ -76,6 +86,18 @@ public final class FloatingPanelController {
 
     internal var isVerticalScrollerEnabledForTesting: Bool {
         scrollView.hasVerticalScroller
+    }
+
+    internal var transparentHostViewForTesting: TransparentSurfaceHostView {
+        surfaceHost.transparentHostViewForTesting
+    }
+
+    internal var classicVibrancyViewForTesting: BorderedVibrancyView {
+        surfaceHost.classicVibrancyViewForTesting
+    }
+
+    internal var isClosingForTesting: Bool {
+        isClosing
     }
 
     public var isShown: Bool {
@@ -109,8 +131,7 @@ public final class FloatingPanelController {
             panel: panel,
             initialSize: initialRect.size,
             initialMode: initialAppearanceMode,
-            initialTransparency: initialGlassTransparency,
-            glassSpacing: 10
+            initialTransparency: initialGlassTransparency
         )
 
         let scroll = NSScrollView(frame: initialRect)
@@ -148,6 +169,20 @@ public final class FloatingPanelController {
             self?.handleCancelOperation()
         }
 
+        surfaceHost.onBackdropClick = { [weak self] in
+            self?.close(restoreFocus: false)
+        }
+
+        surfaceHost.onDisplayOptionsChanged = { [weak self] in
+            guard let self else { return }
+            self.contentController.setAppearance(
+                mode: self.surfaceHost.mode,
+                transparency: self.surfaceHost.transparency,
+                forceRefresh: true
+            )
+            self.updateFrameIfVisible(animated: false)
+        }
+
         contentViewController.onPreferredSizeChanged = { [weak self] in
             self?.updateFrameIfVisible(animated: true)
         }
@@ -160,15 +195,15 @@ public final class FloatingPanelController {
         contentViewController.onPageTransition = { [weak self] direction in
             self?.handlePageTransition(direction: direction)
         }
-        contentViewController.onBackdropClick = { [weak self] in
-            self?.close()
-        }
         lastAppliedShadowInset = contentViewController.transparentShadowInset
     }
 
     deinit {
         animationGeneration &+= 1
+        AppleSpringMotion.clearBloomAnimations(on: surfaceHost.animationRootView)
         removeEventMonitors()
+        surfaceHost.onBackdropClick = nil
+        surfaceHost.onDisplayOptionsChanged = nil
     }
 
     /// Updates surface mode and Liquid Glass transparency live in O(1) without rebuilding content views.
@@ -186,31 +221,47 @@ public final class FloatingPanelController {
     }
 
     public func open(relativeTo button: NSStatusBarButton) {
+        let wasClosing = isClosing
         animationGeneration &+= 1
         isClosing = false
         anchorButton = button
         lockedClassicOriginX = nil
-        let frontmost = NSWorkspace.shared.frontmostApplication
-        if frontmost?.processIdentifier != ProcessInfo.processInfo.processIdentifier {
-            previousFrontmostApp = frontmost
-        } else {
-            previousFrontmostApp = nil
+
+        if !wasClosing {
+            let frontmost = NSWorkspace.shared.frontmostApplication
+            if frontmost?.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+                previousFrontmostApp = frontmost
+            } else {
+                previousFrontmostApp = nil
+            }
         }
 
         contentController.showDashboard(animated: false)
         lastAppliedShadowInset = contentController.transparentShadowInset
         let finalFrame = computeFrame(relativeTo: button, lockOriginX: true)
-        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let pivot = computeAnchorPivot(relativeTo: button, panelFrame: finalFrame)
+        lastAnchorPivot = pivot
+        let reduceMotion = AppleSpringMotion.reduceMotion
+        let isGlass = surfaceHost.isUsingNativeLiquidGlassForTesting
 
-        // Animate at the NSWindow level so WindowServer composites NSGlassEffectView SDFs,
-        // NSVisualEffectView backdrop+maskImage, shadows, and foreground text as ONE atomic unit.
-        if reduceMotion {
+        if isGlass {
             panel.setFrame(finalFrame, display: true)
+            if !wasClosing {
+                panel.alphaValue = 0.0
+            }
         } else {
-            let startFrame = finalFrame.offsetBy(dx: 0, dy: 8)
-            panel.setFrame(startFrame, display: true)
+            AppleSpringMotion.clearBloomAnimations(on: surfaceHost.animationRootView)
+            if reduceMotion {
+                panel.setFrame(finalFrame, display: true)
+            } else if wasClosing && panel.frame.size == finalFrame.size {
+                // Keep live mid-retract Y position so panel.animator().setFrame glides back smoothly
+            } else {
+                panel.setFrame(finalFrame.offsetBy(dx: 0, dy: 10), display: true)
+            }
+            if !wasClosing {
+                panel.alphaValue = 0.0
+            }
         }
-        panel.alphaValue = 0.0
 
         scrollView.contentView.scroll(to: .zero)
         scrollView.reflectScrolledClipView(scrollView.contentView)
@@ -222,22 +273,37 @@ public final class FloatingPanelController {
         contentController.setPopoverVisible(true)
         installEventMonitors()
 
-        NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = reduceMotion ? 0.10 : 0.18
-            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
-            panel.animator().alphaValue = 1.0
-            if !reduceMotion {
-                panel.animator().setFrame(finalFrame, display: true)
-            }
-        }, completionHandler: { [weak self] in
-            self?.panel.invalidateShadow()
-        })
+        if isGlass {
+            AppleSpringMotion.animateControlCenterBloom(
+                view: surfaceHost.animationRootView,
+                pivot: pivot,
+                interruptFromLive: wasClosing
+            )
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = reduceMotion ? 0.11 : 0.14
+                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
+                panel.animator().alphaValue = 1.0
+            })
+        } else {
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = reduceMotion ? 0.11 : 0.18
+                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
+                ctx.allowsImplicitAnimation = true
+                panel.animator().alphaValue = 1.0
+                if !reduceMotion {
+                    panel.animator().setFrame(finalFrame, display: true)
+                }
+            }, completionHandler: { [weak self] in
+                self?.panel.invalidateShadow()
+            })
+        }
     }
 
     internal func showForTesting() {
         animationGeneration &+= 1
         isClosing = false
         lockedClassicOriginX = nil
+        AppleSpringMotion.clearBloomAnimations(on: surfaceHost.animationRootView)
         contentController.showDashboard(animated: false)
         lastAppliedShadowInset = contentController.transparentShadowInset
         panel.contentView?.layoutSubtreeIfNeeded()
@@ -251,18 +317,37 @@ public final class FloatingPanelController {
         close(restoreFocus: true)
     }
 
+    @discardableResult
+    internal func handleGlobalClickForTesting(at screenPoint: NSPoint, anchorFrame: NSRect?) -> Bool {
+        guard panel.isVisible, !isClosing else { return false }
+        if let anchorFrame, anchorFrame.contains(screenPoint) {
+            return false
+        }
+        close(restoreFocus: false)
+        return true
+    }
+
+    internal func handleResignEventForTesting(mouseInAnchor: Bool, mousePressed: Bool) {
+        handleResignDismissal(mouseInAnchor: mouseInAnchor, mousePressed: mousePressed)
+    }
+
+    internal func triggerBackdropClickForTesting() {
+        surfaceHost.onBackdropClick?()
+    }
+
     public func close() {
         close(restoreFocus: false)
     }
 
     private func close(restoreFocus: Bool) {
         removeEventMonitors()
-        contentController.setPopoverVisible(false)
+        contentController.prepareForClose()
 
         let appToRestore = previousFrontmostApp
         previousFrontmostApp = nil
 
         guard panel.isVisible, !isClosing else {
+            contentController.setPopoverVisible(false)
             if restoreFocus, let appToRestore, !appToRestore.isTerminated {
                 appToRestore.activate(options: [])
             }
@@ -271,6 +356,8 @@ public final class FloatingPanelController {
 
         // Only animate close when opened interactively (anchorButton != nil); headless unit tests dismiss synchronously
         guard anchorButton != nil else {
+            contentController.setPopoverVisible(false)
+            AppleSpringMotion.clearBloomAnimations(on: surfaceHost.animationRootView)
             panel.orderOut(nil)
             lockedClassicOriginX = nil
             if restoreFocus, let appToRestore, !appToRestore.isTerminated {
@@ -282,26 +369,46 @@ public final class FloatingPanelController {
         isClosing = true
         animationGeneration &+= 1
         let gen = animationGeneration
-        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        let retractedFrame = panel.frame.offsetBy(dx: 0, dy: 6)
+        let reduceMotion = AppleSpringMotion.reduceMotion
+        let isGlass = surfaceHost.isUsingNativeLiquidGlassForTesting
 
-        NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = reduceMotion ? 0.09 : 0.14
-            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.32, 0.0, 0.67, 0.0)
-            panel.animator().alphaValue = 0.0
-            if !reduceMotion {
-                panel.animator().setFrame(retractedFrame, display: true)
-            }
-        }, completionHandler: { [weak self] in
+        let finishClose: () -> Void = { [weak self] in
             guard let self, self.animationGeneration == gen else { return }
             self.isClosing = false
             self.lockedClassicOriginX = nil
             self.panel.orderOut(nil)
+            AppleSpringMotion.clearBloomAnimations(on: self.surfaceHost.animationRootView)
             self.panel.alphaValue = 1.0
+            self.contentController.setPopoverVisible(false)
             if restoreFocus, let appToRestore, !appToRestore.isTerminated {
                 appToRestore.activate(options: [])
             }
-        })
+        }
+
+        if isGlass {
+            let pivot = lastAnchorPivot ?? CGPoint(x: panel.frame.width / 2.0, y: panel.frame.height)
+            AppleSpringMotion.animateControlCenterCollapse(
+                view: surfaceHost.animationRootView,
+                pivot: pivot,
+                completion: finishClose
+            )
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = reduceMotion ? 0.10 : 0.13
+                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
+                panel.animator().alphaValue = 0.0
+            })
+        } else {
+            let retractedFrame = panel.frame.offsetBy(dx: 0, dy: 8)
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = reduceMotion ? 0.10 : 0.14
+                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
+                ctx.allowsImplicitAnimation = true
+                panel.animator().alphaValue = 0.0
+                if !reduceMotion {
+                    panel.animator().setFrame(retractedFrame, display: true)
+                }
+            }, completionHandler: finishClose)
+        }
     }
 
     /// Transitions cleanly between Classic Frosted and Modular Liquid Glass with 0.00pt visible card shift:
@@ -328,12 +435,13 @@ public final class FloatingPanelController {
         panel.setFrame(startFrame, display: true)
         panel.contentView?.layoutSubtreeIfNeeded()
 
-        let deltaHeight = abs(targetFrame.height - startFrame.height)
-        if deltaHeight > 0.5 {
-            let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let heightDiff = targetFrame.height - startFrame.height
+        if abs(heightDiff) > 0.5 {
+            let reduceMotion = AppleSpringMotion.reduceMotion
+            let duration: TimeInterval = reduceMotion ? 0.11 : (heightDiff > 0 ? 0.22 : 0.18)
             NSAnimationContext.runAnimationGroup({ ctx in
-                ctx.duration = reduceMotion ? 0.11 : 0.22
-                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
+                ctx.duration = duration
+                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
                 ctx.allowsImplicitAnimation = true
                 panel.animator().setFrame(targetFrame, display: true)
             }, completionHandler: { [weak self] in
@@ -353,8 +461,9 @@ public final class FloatingPanelController {
     private func updateFrameIfVisible(animated: Bool) {
         guard panel.isVisible, !isClosing, let button = anchorButton else { return }
         let targetFrame = computeFrame(relativeTo: button, lockOriginX: false)
+        let deltaHeight = abs(targetFrame.height - panel.frame.height)
         let deltaSize = max(
-            abs(targetFrame.height - panel.frame.height),
+            deltaHeight,
             max(abs(targetFrame.width - panel.frame.width), abs(targetFrame.origin.x - panel.frame.origin.x))
         )
 
@@ -366,19 +475,31 @@ public final class FloatingPanelController {
             return
         }
 
-        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        let duration: TimeInterval = reduceMotion
-            ? 0.11
-            : min(0.24, max(0.18, Double(deltaSize) / 600.0))
+        let duration = AppleSpringMotion.sharedNavigationDuration(forHeightDelta: deltaHeight)
 
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = duration
-            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
             ctx.allowsImplicitAnimation = true
             panel.animator().setFrame(targetFrame, display: true)
         }, completionHandler: { [weak self] in
             self?.panel.invalidateShadow()
         })
+    }
+
+    private func computeAnchorPivot(relativeTo button: NSStatusBarButton, panelFrame: NSRect) -> CGPoint {
+        guard let buttonWindow = button.window else {
+            return CGPoint(x: panelFrame.width / 2.0, y: panelFrame.height)
+        }
+        let buttonFrameInScreen = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
+        let rawLocalX = buttonFrameInScreen.midX - panelFrame.minX
+        let clampedX = min(max(24.0, panelFrame.width - 24.0), max(24.0, rawLocalX))
+        return CGPoint(x: clampedX, y: panelFrame.height)
+    }
+
+    private func currentAnchorScreenFrame() -> NSRect? {
+        guard let button = anchorButton, let buttonWindow = button.window else { return nil }
+        return buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
     }
 
     private func computeFrame(relativeTo button: NSStatusBarButton, lockOriginX: Bool) -> NSRect {
@@ -420,22 +541,28 @@ public final class FloatingPanelController {
         return NSRect(x: round(originX), y: round(originY), width: width, height: height)
     }
 
+    private func handleResignDismissal(mouseInAnchor: Bool, mousePressed: Bool) {
+        guard panel.isVisible, !isClosing else { return }
+        // Exempt mouseDown directly on the menu bar status item because StatusItemMorphView fires
+        // toggle() on mouseUp — closing on mouseDown would cause mouseUp to immediately re-open!
+        if mouseInAnchor && mousePressed {
+            return
+        }
+        close(restoreFocus: false)
+    }
+
     private func installEventMonitors() {
         removeEventMonitors()
 
+        // Global monitor ONLY fires for clicks delivered to OTHER apps — including clicks that passed
+        // through alpha == 0 transparent gaps inside panel.frame. Never ignore panel.frame here!
         globalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-            guard let self, self.panel.isVisible else { return }
+            guard let self, self.panel.isVisible, !self.isClosing else { return }
             let mouseLocation = NSEvent.mouseLocation
-            if self.panel.frame.contains(mouseLocation) {
+            if let anchorFrame = self.currentAnchorScreenFrame(), anchorFrame.contains(mouseLocation) {
                 return
             }
-            if let button = self.anchorButton, let buttonWindow = button.window {
-                let anchorFrame = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
-                if anchorFrame.contains(mouseLocation) {
-                    return
-                }
-            }
-            self.close()
+            self.close(restoreFocus: false)
         }
 
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
@@ -444,6 +571,41 @@ public final class FloatingPanelController {
                 return nil
             }
             return event
+        }
+
+        // Only arm resign observers during real interactive presentation (keeps headless tests deterministic).
+        // Use `queue: nil` so observers fire synchronously on the main thread inside AppKit's notification post
+        // (avoids Tap-to-Click async race where pressedMouseButtons already returned to 0 before queue: .main runs!).
+        if anchorButton != nil {
+            let isClickInAnchor: () -> Bool = { [weak self] in
+                guard let self else { return false }
+                let mouseInAnchor = self.currentAnchorScreenFrame()?.contains(NSEvent.mouseLocation) ?? false
+                guard mouseInAnchor else { return false }
+                let eventType = NSApp.currentEvent?.type
+                return (NSEvent.pressedMouseButtons != 0)
+                    || eventType == .leftMouseDown
+                    || eventType == .rightMouseDown
+            }
+
+            resignActiveObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.didResignActiveNotification,
+                object: nil,
+                queue: nil
+            ) { [weak self] _ in
+                guard let self else { return }
+                let exempt = isClickInAnchor()
+                self.handleResignDismissal(mouseInAnchor: exempt, mousePressed: exempt)
+            }
+
+            resignKeyObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.didResignKeyNotification,
+                object: panel,
+                queue: nil
+            ) { [weak self] _ in
+                guard let self else { return }
+                let exempt = isClickInAnchor()
+                self.handleResignDismissal(mouseInAnchor: exempt, mousePressed: exempt)
+            }
         }
     }
 
@@ -455,6 +617,14 @@ public final class FloatingPanelController {
         if let monitor = localKeyMonitor {
             NSEvent.removeMonitor(monitor)
             localKeyMonitor = nil
+        }
+        if let observer = resignActiveObserver {
+            NotificationCenter.default.removeObserver(observer)
+            resignActiveObserver = nil
+        }
+        if let observer = resignKeyObserver {
+            NotificationCenter.default.removeObserver(observer)
+            resignKeyObserver = nil
         }
     }
 }
