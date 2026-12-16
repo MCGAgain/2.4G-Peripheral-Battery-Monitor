@@ -695,24 +695,27 @@ final class PopoverAndIntegrationsTests: XCTestCase {
     }
 
     func testControlCenterGlassOpticsNonLinearTintSpecularGainAndIncreaseContrastFloor() {
-        // 100% transparency -> zero tint veil, peak specular gain (1.00)
-        XCTAssertEqual(ControlCenterGlassStyle.tintAlpha(transparency: 1.0, isDark: true, increaseContrast: false), 0.0, accuracy: 0.001)
+        // 100% transparency -> Dark Mode retains smoky Control Center scrim floor (0.14) to prevent
+        // pure-desktop white washout; Light Mode stays pure native .regular glass (0.00).
+        XCTAssertEqual(ControlCenterGlassStyle.tintAlpha(transparency: 1.0, isDark: true, increaseContrast: false), 0.14, accuracy: 0.001)
         XCTAssertEqual(ControlCenterGlassStyle.tintAlpha(transparency: 1.0, isDark: false, increaseContrast: false), 0.0, accuracy: 0.001)
         XCTAssertEqual(ControlCenterGlassStyle.specularGain(transparency: 1.0), 1.00, accuracy: 0.001)
 
-        // 75% default transparency -> crystal-clear sheer depth (not muddy linear gray)
+        // 75% default transparency -> authentic smoky Control Center depth in Dark Mode, sheer in Light Mode
         let dark75 = ControlCenterGlassStyle.tintAlpha(transparency: 0.75, isDark: true, increaseContrast: false)
-        XCTAssertLessThan(dark75, 0.07)
-        XCTAssertGreaterThan(dark75, 0.04)
+        XCTAssertEqual(dark75, 0.1875, accuracy: 0.001)
+        let light75 = ControlCenterGlassStyle.tintAlpha(transparency: 0.75, isDark: false, increaseContrast: false)
+        XCTAssertLessThan(light75, 0.07)
+        XCTAssertGreaterThan(light75, 0.04)
         XCTAssertEqual(ControlCenterGlassStyle.specularGain(transparency: 0.75), 0.925, accuracy: 0.001)
 
-        // 0% transparency -> high-contrast smoked clear glass while keeping delicate satin rim (0.70)
-        XCTAssertEqual(ControlCenterGlassStyle.tintAlpha(transparency: 0.0, isDark: true, increaseContrast: false), 0.44, accuracy: 0.001)
-        XCTAssertEqual(ControlCenterGlassStyle.tintAlpha(transparency: 0.0, isDark: false, increaseContrast: false), 0.50, accuracy: 0.001)
+        // 0% transparency -> high-contrast smoked glass while keeping delicate satin rim (0.70)
+        XCTAssertEqual(ControlCenterGlassStyle.tintAlpha(transparency: 0.0, isDark: true, increaseContrast: false), 0.52, accuracy: 0.001)
+        XCTAssertEqual(ControlCenterGlassStyle.tintAlpha(transparency: 0.0, isDark: false, increaseContrast: false), 0.45, accuracy: 0.001)
         XCTAssertEqual(ControlCenterGlassStyle.specularGain(transparency: 0.0), 0.70, accuracy: 0.001)
 
         // Increase Contrast accessibility enforces veil floor even at 100% slider
-        XCTAssertGreaterThanOrEqual(ControlCenterGlassStyle.tintAlpha(transparency: 1.0, isDark: true, increaseContrast: true), 0.38)
+        XCTAssertGreaterThanOrEqual(ControlCenterGlassStyle.tintAlpha(transparency: 1.0, isDark: true, increaseContrast: true), 0.42)
         XCTAssertGreaterThanOrEqual(ControlCenterGlassStyle.tintAlpha(transparency: 1.0, isDark: false, increaseContrast: true), 0.48)
     }
 
@@ -752,8 +755,8 @@ final class PopoverAndIntegrationsTests: XCTestCase {
                 host.isPointOnCardOrControl(NSPoint(x: host.bounds.midX, y: host.bounds.midY)),
                 "Clicking inside a visible glass card must NOT dismiss panel"
             )
-            // Specular optics layers must sync Retina backing scale (>= 1.0, 2.0 on Retina Macs)
-            let expectedScale = NSScreen.main?.backingScaleFactor ?? 2.0
+            // Specular optics layers must sync window backing scale (2.0 on Retina Macs, 1.0 on headless VMs)
+            let expectedScale = host.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
             XCTAssertEqual(vc.moduleOpticsContentsScaleForTesting, expectedScale, accuracy: 0.01)
         }
 

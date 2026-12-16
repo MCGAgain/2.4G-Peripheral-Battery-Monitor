@@ -16,10 +16,7 @@ echo "==> 1. Running unit test suite..."
 swift test
 
 echo "==> 2. Building release arm64 binary..."
-SDK_VERSION="$(xcrun --show-sdk-version)"
-echo "    Linking with minos=13.0, sdk=${SDK_VERSION} (enables native macOS 26+ Liquid Glass controls)"
-swift build -c release --arch arm64 \
-    -Xlinker -platform_version -Xlinker macos -Xlinker 13.0 -Xlinker "${SDK_VERSION}"
+swift build -c release --arch arm64
 BIN_PATH="$(swift build -c release --arch arm64 --show-bin-path)/${APP_NAME}"
 if [[ ! -x "$BIN_PATH" ]]; then
     echo "Error: release binary not found at $BIN_PATH" >&2
@@ -31,6 +28,12 @@ rm -rf "$APP_BUNDLE"
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/${APP_NAME}"
 chmod +x "$APP_BUNDLE/Contents/MacOS/${APP_NAME}"
+
+SDK_VERSION="$(xcrun --show-sdk-version)"
+echo "    Stamping Mach-O LC_BUILD_VERSION minos=13.0, sdk=${SDK_VERSION} via vtool (enables macOS 26+ Liquid Glass controls)"
+xcrun vtool -set-build-version macos 13.0 "${SDK_VERSION}" -replace \
+    -output "$APP_BUNDLE/Contents/MacOS/${APP_NAME}" \
+    "$APP_BUNDLE/Contents/MacOS/${APP_NAME}"
 
 cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
