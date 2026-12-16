@@ -1,4 +1,5 @@
 import AppKit
+import BatteryCore
 import QuartzCore
 
 /// Semantic direction for Control Center page navigation transitions.
@@ -368,36 +369,42 @@ internal enum AppleSpringMotion {
     }
 }
 
-/// Native macOS 26+ Liquid Glass action button (`NSButton.BezelStyle.glass`, `.circle` / `.capsule`)
-/// with portable runtime bridging for macOS 15 CI compilation, subtle Classic Frosted hover pill,
-/// and refined Apple Control Center Q-弹 spring press/release physics.
-internal final class GlassActionButton: NSButton {
+/// Unified Control Center Liquid Glass action button (`AdaptiveGlassModuleView` subclass)
+/// rendering circular header buttons and capsule action pills with the exact same `.clear`
+/// `NSGlassEffectView` + `ControlCenterGlassStyle` + `GlassSpecularOpticsLayer` as all cards,
+/// plus subtle Classic Frosted hover pills and Apple Control Center Q-弹 spring press physics.
+internal final class GlassActionButton: AdaptiveGlassModuleView {
     enum Shape {
         case circle(diameter: CGFloat)
         case capsule(controlSize: NSControl.ControlSize)
     }
 
-    /// Raw value of public `NSBezelStyleGlass` introduced in macOS 26 AppKit.
-    private static let nativeGlassBezelRawValue: UInt = 16
-    /// Raw values of public `NSControlBorderShape` introduced in macOS 26 AppKit.
-    private static let borderShapeCapsuleRawValue: Int = 1
-    private static let borderShapeCircleRawValue: Int = 3
-
     static var supportsNativeGlassButton: Bool {
-        if #available(macOS 26.0, *) {
-            return NSButton.BezelStyle(rawValue: nativeGlassBezelRawValue) != nil
-        }
-        return false
+        ControlCenterGlassStyle.supportsNativeLiquidGlass
     }
 
     private let shape: Shape
     private let isAccent: Bool
-    private var glassEnabled: Bool
+    private let classicRadius: CGFloat
+    private let iconView: NSImageView?
+    private let titleLabel: NSTextField?
+    private let accessibilityLabelText: String
+    private var trackedTransparency: Double
+
+    weak var target: AnyObject?
+    var action: Selector?
+    var isEnabled: Bool = true {
+        didSet {
+            alphaValue = isEnabled ? 1.0 : 0.45
+        }
+    }
+
     private var isHovered: Bool = false
+    private var isPressed: Bool = false
     private var trackingArea: NSTrackingArea?
 
     internal var isUsingNativeGlassBezelForTesting: Bool {
-        isBordered && bezelStyle.rawValue == Self.nativeGlassBezelRawValue
+        isUsingModuleGlassForTesting
     }
 
     init(
@@ -407,32 +414,51 @@ internal final class GlassActionButton: NSButton {
         pointSize: CGFloat = 12,
         weight: NSFont.Weight = .medium,
         glassEnabled: Bool = true,
+        initialTransparency: Double = 0.75,
         target: AnyObject?,
         action: Selector?
     ) {
+        let radius = diameter / 2.0
+        let clamped = min(1.0, max(0.0, initialTransparency))
         self.shape = .circle(diameter: diameter)
         self.isAccent = false
-        self.glassEnabled = glassEnabled
-        super.init(frame: NSRect(x: 0, y: 0, width: diameter, height: diameter))
+        self.classicRadius = radius
+        self.accessibilityLabelText = accessibilityDescription
+        self.trackedTransparency = clamped
+        self.target = target
+        self.action = action
 
-        translatesAutoresizingMaskIntoConstraints = false
-        wantsLayer = true
-        title = ""
-        imagePosition = .imageOnly
-        controlSize = .regular
+        let imgView = NSImageView()
         let config = NSImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
         let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: accessibilityDescription)?
             .withSymbolConfiguration(config)
         img?.isTemplate = true
-        image = img
-        self.target = target
-        self.action = action
+        imgView.image = img
+        imgView.translatesAutoresizingMaskIntoConstraints = false
+        self.iconView = imgView
+        self.titleLabel = nil
 
+        super.init(
+            cornerRadius: radius,
+            classicCornerRadius: radius,
+            classicShowsCardChrome: false,
+            interactiveGlass: false,
+            opticsTier: .pill,
+            initialMode: glassEnabled ? .liquidGlass : .classicFrosted,
+            initialTransparency: clamped
+        )
+
+        setContentHuggingPriority(.required, for: .horizontal)
+        setContentHuggingPriority(.required, for: .vertical)
+
+        bodyContainer.addSubview(imgView)
         NSLayoutConstraint.activate([
             widthAnchor.constraint(equalToConstant: diameter),
             heightAnchor.constraint(equalToConstant: diameter),
+            imgView.centerXAnchor.constraint(equalTo: bodyContainer.centerXAnchor),
+            imgView.centerYAnchor.constraint(equalTo: bodyContainer.centerYAnchor),
         ])
-        applyBezelStyle()
+        updateForegroundColors()
     }
 
     init(
@@ -442,23 +468,65 @@ internal final class GlassActionButton: NSButton {
         weight: NSFont.Weight = .medium,
         isAccent: Bool = false,
         glassEnabled: Bool = true,
+        initialTransparency: Double = 0.75,
         target: AnyObject?,
         action: Selector?
     ) {
+        let height: CGFloat
+        let hPad: CGFloat
+        switch controlSize {
+        case .mini:
+            height = 19
+            hPad = 7
+        case .small:
+            height = 22
+            hPad = 9
+        default:
+            height = 28
+            hPad = 14
+        }
+        let radius = height / 2.0
+        let clamped = min(1.0, max(0.0, initialTransparency))
+
         self.shape = .capsule(controlSize: controlSize)
         self.isAccent = isAccent
-        self.glassEnabled = glassEnabled
-        super.init(frame: .zero)
-
-        translatesAutoresizingMaskIntoConstraints = false
-        wantsLayer = true
-        self.title = title
-        self.controlSize = controlSize
-        self.font = .systemFont(ofSize: fontSize, weight: weight)
+        self.classicRadius = radius
+        self.accessibilityLabelText = title
+        self.trackedTransparency = clamped
         self.target = target
         self.action = action
 
-        applyBezelStyle()
+        let label = NSTextField(labelWithString: title)
+        label.font = .systemFont(ofSize: fontSize, weight: weight)
+        label.alignment = .center
+        label.lineBreakMode = .byTruncatingTail
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.setContentHuggingPriority(.required, for: .horizontal)
+        label.setContentCompressionResistancePriority(.required, for: .horizontal)
+        self.iconView = nil
+        self.titleLabel = label
+
+        super.init(
+            cornerRadius: radius,
+            classicCornerRadius: radius,
+            classicShowsCardChrome: false,
+            interactiveGlass: false,
+            opticsTier: .pill,
+            initialMode: glassEnabled ? .liquidGlass : .classicFrosted,
+            initialTransparency: clamped
+        )
+
+        setContentHuggingPriority(.required, for: .horizontal)
+        setContentHuggingPriority(.required, for: .vertical)
+
+        bodyContainer.addSubview(label)
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: height),
+            label.centerYAnchor.constraint(equalTo: bodyContainer.centerYAnchor),
+            label.leadingAnchor.constraint(equalTo: bodyContainer.leadingAnchor, constant: hPad),
+            label.trailingAnchor.constraint(equalTo: bodyContainer.trailingAnchor, constant: -hPad),
+        ])
+        updateForegroundColors()
     }
 
     required init?(coder: NSCoder) {
@@ -469,14 +537,17 @@ internal final class GlassActionButton: NSButton {
         if let trackingArea {
             removeTrackingArea(trackingArea)
         }
+        target = nil
+        action = nil
     }
 
     override var isHidden: Bool {
         didSet {
             if isHidden {
                 isHovered = false
+                isPressed = false
+                setInteractiveHighlight(hovered: false, pressed: false)
                 AppleSpringMotion.resetScaleImmediately(view: self)
-                updateClassicHoverBackdrop()
             }
         }
     }
@@ -496,109 +567,128 @@ internal final class GlassActionButton: NSButton {
         trackingArea = area
     }
 
-    override func mouseEntered(with event: NSEvent) {
-        isHovered = true
-        updateClassicHoverBackdrop()
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        isHovered = false
-        updateClassicHoverBackdrop()
+    override func setAppearance(mode: AppearanceMode, transparency: Double, force: Bool = false) {
+        trackedTransparency = min(1.0, max(0.0, transparency))
+        super.setAppearance(mode: mode, transparency: trackedTransparency, force: force)
     }
 
     func setGlassEnabled(_ enabled: Bool, force: Bool = false) {
-        guard force || glassEnabled != enabled else { return }
-        glassEnabled = enabled
-        applyBezelStyle()
+        setAppearance(
+            mode: enabled ? .liquidGlass : .classicFrosted,
+            transparency: trackedTransparency,
+            force: force
+        )
     }
 
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        applyBezelStyle()
+    override func didApplyAppearance() {
+        updateForegroundColors()
+    }
+
+    override func updateClassicChromeColors(hovered: Bool = false, pressed: Bool = false) {
+        if isUsingModuleGlassForTesting {
+            super.updateClassicChromeColors(hovered: hovered, pressed: pressed)
+            return
+        }
+        layer?.cornerRadius = classicRadius
+        layer?.cornerCurve = .continuous
+        layer?.borderWidth = 0
+        layer?.borderColor = NSColor.clear.cgColor
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let alpha: CGFloat = pressed ? 0.12 : (hovered ? 0.075 : 0.0)
+            layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(alpha).cgColor
+        }
+    }
+
+    private func updateForegroundColors() {
+        let fgColor: NSColor = isAccent
+            ? .controlAccentColor
+            : (isUsingModuleGlassForTesting ? .labelColor : .secondaryLabelColor)
+        iconView?.contentTintColor = fgColor
+        titleLabel?.textColor = fgColor
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        guard isEnabled else { return }
+        isHovered = true
+        setInteractiveHighlight(hovered: true, pressed: isPressed)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        let wasPressed = isPressed
+        isHovered = false
+        isPressed = false
+        setInteractiveHighlight(hovered: false, pressed: false)
+        if wasPressed {
+            AppleSpringMotion.animateRebound(view: self, toScale: 1.0)
+        }
     }
 
     override func mouseDown(with event: NSEvent) {
-        guard isEnabled else {
-            super.mouseDown(with: event)
-            return
-        }
-        let squishScale: CGFloat
-        let reboundMass: CGFloat
-        let reboundStiffness: CGFloat
-        let reboundDamping: CGFloat
-        let reboundVelocity: CGFloat
-        switch shape {
-        case .circle:
-            squishScale = 0.935
-            reboundMass = 0.68
-            reboundStiffness = 480
-            reboundDamping = 23.8 // ζ ≈ 0.66
-            reboundVelocity = 1.6
-        case .capsule:
-            squishScale = 0.960
-            reboundMass = 0.72
-            reboundStiffness = 460
-            reboundDamping = 25.0 // ζ ≈ 0.69
-            reboundVelocity = 1.4
-        }
-
+        guard isEnabled else { return }
+        isPressed = true
+        setInteractiveHighlight(hovered: isHovered, pressed: true)
+        let squishScale: CGFloat = {
+            switch shape {
+            case .circle: return 0.935
+            case .capsule: return 0.960
+            }
+        }()
         AppleSpringMotion.animateSquish(view: self, scale: squishScale)
-        super.mouseDown(with: event)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        let inside = bounds.contains(pt)
+        isPressed = false
+        setInteractiveHighlight(hovered: isHovered, pressed: false)
+
+        if inside && isEnabled, let action {
+            NSApp.sendAction(action, to: target, from: self)
+        }
 
         if !isHidden && window != nil {
-            AppleSpringMotion.animateRebound(
-                view: self,
-                toScale: 1.0,
-                mass: reboundMass,
-                stiffness: reboundStiffness,
-                damping: reboundDamping,
-                initialVelocity: reboundVelocity
-            )
+            switch shape {
+            case .circle:
+                AppleSpringMotion.animateRebound(
+                    view: self,
+                    toScale: 1.0,
+                    mass: 0.68,
+                    stiffness: 480,
+                    damping: 23.8,
+                    initialVelocity: 1.6
+                )
+            case .capsule:
+                AppleSpringMotion.animateRebound(
+                    view: self,
+                    toScale: 1.0,
+                    mass: 0.72,
+                    stiffness: 460,
+                    damping: 25.0,
+                    initialVelocity: 1.4
+                )
+            }
         } else {
             AppleSpringMotion.resetScaleImmediately(view: self)
         }
     }
 
-    private func updateClassicHoverBackdrop() {
-        guard !isUsingNativeGlassBezelForTesting else {
-            layer?.backgroundColor = NSColor.clear.cgColor
-            return
-        }
-        layer?.cornerRadius = min(bounds.width, bounds.height) / 2.0
-        layer?.cornerCurve = .continuous
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = isHovered
-                ? NSColor.labelColor.withAlphaComponent(0.075).cgColor
-                : NSColor.clear.cgColor
-        }
+    override func isAccessibilityElement() -> Bool {
+        true
     }
 
-    private func applyBezelStyle() {
-        let reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
-        let useGlass = glassEnabled && !reduceTransparency && Self.supportsNativeGlassButton
+    override func accessibilityRole() -> NSAccessibility.Role? {
+        .button
+    }
 
-        if useGlass, let glassBezel = NSButton.BezelStyle(rawValue: Self.nativeGlassBezelRawValue) {
-            bezelStyle = glassBezel
-            isBordered = true
-            let shapeRaw: Int
-            switch shape {
-            case .circle:
-                shapeRaw = Self.borderShapeCircleRawValue
-            case .capsule(let size):
-                controlSize = size
-                shapeRaw = Self.borderShapeCapsuleRawValue
-            }
-            if responds(to: NSSelectorFromString("setBorderShape:")) {
-                setValue(NSNumber(value: shapeRaw), forKey: "borderShape")
-            }
-            // Nil tint lets Apple's native glass control adapt contrast dynamically against live glass.
-            contentTintColor = isAccent ? .controlAccentColor : nil
-            layer?.backgroundColor = NSColor.clear.cgColor
-        } else {
-            isBordered = false
-            bezelStyle = .inline
-            contentTintColor = isAccent ? .controlAccentColor : .secondaryLabelColor
-            updateClassicHoverBackdrop()
+    override func accessibilityLabel() -> String? {
+        accessibilityLabelText
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard isEnabled else { return false }
+        if let action {
+            NSApp.sendAction(action, to: target, from: self)
         }
+        return true
     }
 }

@@ -149,9 +149,10 @@ internal enum GlassOpticsTier {
 }
 
 /// Shared optical recipe for Apple Control Center Liquid Glass modules.
-/// Uses `.clear` (`1`, high-transparency optical glass with gentle gaussian blur) across `0%–100%`
-/// with smooth non-linear tint modulation (`pow(1 - t, 1.5)`), subtle rim gain coupling (`0.70 -> 1.00`),
-/// and full `Increase Contrast` & `Reduce Transparency` calibration — zero mid-slider cliff.
+/// Uses `.clear` (`1`, height-invariant optical glass with zero `.regular` tall-card luminance drop)
+/// across `0%–100%`, calibrated so default `75%` matches macOS Control Center (`0.315` Dark / `0.355` Light)
+/// with zero pure-desktop white washout, subtle rim gain (`0.70 -> 0.78`), and full
+/// `Increase Contrast` & `Reduce Transparency` calibration.
 internal enum ControlCenterGlassStyle {
     static var supportsNativeLiquidGlass: Bool {
         if #available(macOS 26.0, *) {
@@ -171,7 +172,7 @@ internal enum ControlCenterGlassStyle {
         }
         let view = cls.init(frame: frame)
         view.setValue(NSNumber(value: Double(cornerRadius)), forKey: "cornerRadius")
-        view.setValue(NSNumber(value: 1), forKey: "style") // .clear (true Control Center translucency)
+        view.setValue(NSNumber(value: 1), forKey: "style") // .clear (height-invariant Control Center translucency)
         if #available(macOS 27.0, *),
            view.responds(to: NSSelectorFromString("setEffectIsInteractive:")) {
             view.setValue(NSNumber(value: interactive), forKey: "effectIsInteractive")
@@ -179,22 +180,26 @@ internal enum ControlCenterGlassStyle {
         return view
     }
 
-    /// Computes non-linear tint veil alpha so 75%–100% stays crystal-clear like Apple Control Center
-    /// while sliding toward 0% smoothly darkens/frosts for high legibility with zero mid-slider cliff.
+    /// Computes calibrated tint veil alpha across `0%–100%`:
+    /// - `t = 1.0` -> `0.255` Dark / `0.295` Light (sheerest, zero white washout)
+    /// - `t = 0.75` (default) -> `0.315` Dark / `0.355` Light (exact Control Center baseline)
+    /// - `t = 0.0` -> `0.495` Dark / `0.535` Light (smoked high-legibility glass)
     static func tintAlpha(transparency: Double, isDark: Bool, increaseContrast: Bool) -> CGFloat {
         let t = min(1.0, max(0.0, transparency))
-        let frosted = pow(1.0 - t, 1.5)
-        let raw = CGFloat(frosted * (isDark ? 0.44 : 0.50))
+        let darkness = 1.0 - t
+        let floor: Double = isDark ? 0.255 : 0.295
+        let span: Double = 0.24
+        let raw = CGFloat(floor + darkness * span)
         if increaseContrast {
-            return max(isDark ? 0.38 : 0.48, raw)
+            return max(isDark ? 0.44 : 0.50, raw)
         }
         return raw
     }
 
-    /// Couples specular rim brilliance gently to transparency (`0.70` at 0% -> `1.00` at 100%).
+    /// Couples specular rim brilliance gently to transparency (`0.70` at 0% -> `0.76` at 75% -> `0.78` at 100%).
     static func specularGain(transparency: Double) -> CGFloat {
         let t = min(1.0, max(0.0, transparency))
-        return CGFloat(0.70 + 0.30 * t)
+        return CGFloat(0.70 + 0.08 * t)
     }
 
     static func configureGlass(_ glass: NSView, cornerRadius: CGFloat, transparency: Double) {
@@ -314,7 +319,7 @@ internal final class GlassSpecularOpticsLayer: CALayer {
 
         // Layer 1: Ultra-subtle 0.5pt outer dark contact hairline at 0.0..0.5pt
         contactBorderLayer.borderWidth = 0.5
-        let lightContactAlpha: CGFloat = transparency > 0.85 ? 0.11 : 0.08
+        let lightContactAlpha: CGFloat = 0.08
         contactBorderLayer.borderColor = (isDark
             ? NSColor.black.withAlphaComponent(0.16)
             : NSColor.black.withAlphaComponent(lightContactAlpha)).cgColor
@@ -367,9 +372,9 @@ private final class OpticsBodyContainerView: NSView {
 }
 
 /// A self-sizing Control Center module card that renders as:
-/// - **Liquid Glass mode**: a standalone native `NSGlassEffectView` (`.regular` blurred glass)
-///   enhanced with `GlassSpecularOpticsLayer` locked inside `bodyContainer.layer` so glass,
-///   Retina specular rim, and text transform together with 0.00px detachment.
+/// - **Liquid Glass mode**: a standalone native `NSGlassEffectView` (`.clear` height-invariant glass)
+///   calibrated with `ControlCenterGlassStyle` and `GlassSpecularOpticsLayer` locked inside `bodyContainer.layer`
+///   so glass, Retina specular rim, and text transform together with 0.00px detachment.
 /// - **Classic Frosted mode**: either a crisp translucent recessed card (`classicShowsCardChrome = true`)
 ///   or transparent chrome (`classicShowsCardChrome = false`) inside the unified `BorderedVibrancyView`.
 internal class AdaptiveGlassModuleView: NSView {
@@ -647,7 +652,10 @@ internal class AdaptiveGlassModuleView: NSView {
             syncSpecularOptics()
             updateClassicChromeColors(hovered: isHoveredState, pressed: isPressedState)
         }
+        didApplyAppearance()
     }
+
+    internal func didApplyAppearance() {}
 }
 
 /// Manages a borderless floating `NSPanel`'s root surface under Approach A (Hybrid Native Architecture):

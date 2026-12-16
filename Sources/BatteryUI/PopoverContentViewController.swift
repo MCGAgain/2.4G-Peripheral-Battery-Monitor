@@ -405,6 +405,7 @@ public final class PopoverContentViewController: NSViewController {
         pointSize: 12,
         weight: .semibold,
         glassEnabled: glassButtonsEnabled,
+        initialTransparency: currentTransparency,
         target: self,
         action: #selector(handleBackClicked)
     )
@@ -415,6 +416,7 @@ public final class PopoverContentViewController: NSViewController {
         pointSize: 12,
         weight: .medium,
         glassEnabled: glassButtonsEnabled,
+        initialTransparency: currentTransparency,
         target: self,
         action: #selector(handleRefreshClicked)
     )
@@ -425,6 +427,7 @@ public final class PopoverContentViewController: NSViewController {
         pointSize: 12.5,
         weight: .medium,
         glassEnabled: glassButtonsEnabled,
+        initialTransparency: currentTransparency,
         target: self,
         action: #selector(handleSettingsClicked)
     )
@@ -435,6 +438,7 @@ public final class PopoverContentViewController: NSViewController {
         weight: .medium,
         isAccent: false,
         glassEnabled: glassButtonsEnabled,
+        initialTransparency: currentTransparency,
         target: self,
         action: #selector(handleQuitClicked)
     )
@@ -445,6 +449,7 @@ public final class PopoverContentViewController: NSViewController {
         weight: .medium,
         isAccent: false,
         glassEnabled: glassButtonsEnabled,
+        initialTransparency: currentTransparency,
         target: self,
         action: #selector(handleQuitClicked)
     )
@@ -1534,17 +1539,17 @@ public final class PopoverContentViewController: NSViewController {
             module.setAppearance(mode: mode, transparency: transparency, force: force)
         }
 
-        let enabled = glassButtonsEnabled
-        backButton.setGlassEnabled(enabled, force: force)
-        refreshButton.setGlassEnabled(enabled, force: force)
-        settingsButton.setGlassEnabled(enabled, force: force)
-        dashboardQuitButton.setGlassEnabled(enabled, force: force)
-        settingsQuitButton.setGlassEnabled(enabled, force: force)
+        let buttonMode: AppearanceMode = glassButtonsEnabled ? .liquidGlass : .classicFrosted
+        backButton.setAppearance(mode: buttonMode, transparency: transparency, force: force)
+        refreshButton.setAppearance(mode: buttonMode, transparency: transparency, force: force)
+        settingsButton.setAppearance(mode: buttonMode, transparency: transparency, force: force)
+        dashboardQuitButton.setAppearance(mode: buttonMode, transparency: transparency, force: force)
+        settingsQuitButton.setAppearance(mode: buttonMode, transparency: transparency, force: force)
         for btn in devicesDynamicGlassButtons {
-            btn.setGlassEnabled(enabled, force: force)
+            btn.setAppearance(mode: buttonMode, transparency: transparency, force: force)
         }
         for btn in quickDropDynamicGlassButtons {
-            btn.setGlassEnabled(enabled, force: force)
+            btn.setAppearance(mode: buttonMode, transparency: transparency, force: force)
         }
     }
 
@@ -1995,6 +2000,7 @@ public final class PopoverContentViewController: NSViewController {
                 weight: .medium,
                 isAccent: true,
                 glassEnabled: glassButtonsEnabled,
+                initialTransparency: currentTransparency,
                 target: self,
                 action: #selector(handleOpenSharingSettingsClicked)
             )
@@ -2009,6 +2015,7 @@ public final class PopoverContentViewController: NSViewController {
                 weight: .medium,
                 isAccent: true,
                 glassEnabled: glassButtonsEnabled,
+                initialTransparency: currentTransparency,
                 target: self,
                 action: #selector(handleOpenShareHostAppClicked(_:))
             )
@@ -2173,6 +2180,7 @@ public final class PopoverContentViewController: NSViewController {
                 weight: .regular,
                 isAccent: false,
                 glassEnabled: glassButtonsEnabled,
+                initialTransparency: currentTransparency,
                 target: self,
                 action: #selector(handleRemoveDeviceClicked(_:))
             )
@@ -2366,7 +2374,7 @@ public final class PopoverContentViewController: NSViewController {
         store.setShowInMenuBar(sender.state == .on, for: id)
     }
 
-    @objc private func handleRemoveDeviceClicked(_ sender: NSButton) {
+    @objc private func handleRemoveDeviceClicked(_ sender: AnyObject) {
         guard let id = removeButtonToDeviceID[ObjectIdentifier(sender)] else { return }
         removeManagedDevice(deviceID: id)
     }
@@ -2425,7 +2433,7 @@ public final class PopoverContentViewController: NSViewController {
         onOpenSharingSettings?()
     }
 
-    @objc private func handleOpenShareHostAppClicked(_ sender: NSButton) {
+    @objc private func handleOpenShareHostAppClicked(_ sender: AnyObject) {
         guard let target = openAppButtonToShareTarget[ObjectIdentifier(sender)] else { return }
         onOpenShareHostApp?(target)
     }
