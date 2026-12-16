@@ -232,8 +232,10 @@ public struct BatteryDrainState: Codable, Equatable, Sendable {
     public var todayActiveSeconds: Double
     public var yesterdayActiveSeconds: Double
 
-    // Transient runtime-only timestamp (never persisted across launches so app-closed gaps are excluded).
+    // Transient runtime-only caches (never persisted across launches so app-closed gaps are excluded).
     private var lastActiveTimestamp: Date?
+    private var cachedDayStartRef: TimeInterval?
+    private var cachedDayEndRef: TimeInterval?
 
     private enum CodingKeys: String, CodingKey {
         case anchorLevel
@@ -766,7 +768,21 @@ public struct BatteryDrainState: Codable, Equatable, Sendable {
     }
 
     private mutating func accumulateUsageDuration(validDt: Double, at now: Date, calendar: Calendar) {
-        let todayKey = Self.localDayKey(for: now, calendar: calendar)
+        let nowRef = now.timeIntervalSinceReferenceDate
+        let todayKey: Int
+        if let existingKey = usageDayKey,
+           let startRef = cachedDayStartRef,
+           let endRef = cachedDayEndRef,
+           nowRef >= startRef && nowRef < endRef {
+            // Fast path: 2 float comparisons, zero Calendar allocations on same-day steady polls.
+            todayKey = existingKey
+        } else {
+            todayKey = Self.localDayKey(for: now, calendar: calendar)
+            let dayStart = calendar.startOfDay(for: now)
+            cachedDayStartRef = dayStart.timeIntervalSinceReferenceDate
+            cachedDayEndRef = calendar.date(byAdding: .day, value: 1, to: dayStart)?.timeIntervalSinceReferenceDate
+        }
+
         if let existingKey = usageDayKey {
             if existingKey != todayKey {
                 if let yesterdayDate = calendar.date(byAdding: .day, value: -1, to: now),

@@ -82,6 +82,7 @@ public final class BatteryStore {
         static let quickDropEnabled = "batterymonitor.quickDropEnabled"
         static let enabledShareTargets = "batterymonitor.enabledShareTargets"
         static let configuredShareTargets = "batterymonitor.configuredShareTargets"
+        static let liquidGlassIntensity = "batterymonitor.liquidGlassIntensity"
     }
 
     private let lock = NSLock()
@@ -98,8 +99,10 @@ public final class BatteryStore {
     private var _syncToMacOSBatteryWidget: Bool
     private var _quickDropEnabled: Bool
     private var _enabledShareTargets: Set<ShareTargetID>
+    private var _liquidGlassIntensity: Double
 
     public var onChange: (() -> Void)?
+    public var onAppearanceChange: ((Double) -> Void)?
     public var onAlert: ((LowBatteryAlert) -> Void)?
     public var onBatteryReplaced: ((BatteryReplacedEvent) -> Void)?
 
@@ -167,6 +170,12 @@ public final class BatteryStore {
             self._enabledShareTargets = enabled
         } else {
             self._enabledShareTargets = Set(ShareTargetID.allCases)
+        }
+
+        if defaults.object(forKey: Keys.liquidGlassIntensity) != nil {
+            self._liquidGlassIntensity = min(1.0, max(0.0, defaults.double(forKey: Keys.liquidGlassIntensity)))
+        } else {
+            self._liquidGlassIntensity = 0.65
         }
 
         loadCachedDevices(now: now)
@@ -252,6 +261,31 @@ public final class BatteryStore {
             lock.unlock()
             if changed {
                 onChange?()
+            }
+        }
+    }
+
+    /// Liquid Glass surface intensity (`0.0` classic frosted -> `1.0` crystal-clear Liquid Glass).
+    /// Emits `onAppearanceChange` (NOT `onChange`) so live slider dragging updates surfaces at 60/120fps
+    /// with zero popover hierarchy rebuilds or HID/widget churn.
+    public var liquidGlassIntensity: Double {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _liquidGlassIntensity
+        }
+        set {
+            let clamped = min(1.0, max(0.0, newValue))
+            let changed: Bool
+            lock.lock()
+            changed = abs(_liquidGlassIntensity - clamped) > 0.0005
+            _liquidGlassIntensity = clamped
+            if changed {
+                defaults.set(clamped, forKey: Keys.liquidGlassIntensity)
+            }
+            lock.unlock()
+            if changed {
+                onAppearanceChange?(clamped)
             }
         }
     }

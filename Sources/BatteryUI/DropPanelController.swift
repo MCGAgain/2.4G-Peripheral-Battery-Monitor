@@ -105,6 +105,7 @@ private final class DropTargetCardView: NSView {
     private var availability: ShareTargetAvailability = .ready
     private var isDragHighlighted: Bool = false
     private var isPointerHovered: Bool = false
+    private var isPressed: Bool = false
     private var trackingArea: NSTrackingArea?
 
     init(targetID: ShareTargetID, layoutStyle: LayoutStyle) {
@@ -185,6 +186,7 @@ private final class DropTargetCardView: NSView {
     func resetHighlight() {
         isDragHighlighted = false
         isPointerHovered = false
+        isPressed = false
         updateVisualStyle(animated: false)
     }
 
@@ -314,7 +316,7 @@ private final class DropTargetCardView: NSView {
             }
         }
 
-        let targetScale: CGFloat = emphasized ? 1.08 : (active ? 1.03 : 1.0)
+        let targetScale: CGFloat = isPressed ? 0.96 : (emphasized ? 1.08 : (active ? 1.03 : 1.0))
         if let iconLayer = iconView.layer {
             let size = iconView.bounds.size
             let transform: CATransform3D
@@ -331,7 +333,7 @@ private final class DropTargetCardView: NSView {
             }
             CATransaction.begin()
             CATransaction.setDisableActions(!animated)
-            CATransaction.setAnimationDuration(0.14)
+            CATransaction.setAnimationDuration(isPressed ? 0.10 : 0.14)
             iconLayer.transform = transform
             CATransaction.commit()
         }
@@ -346,12 +348,21 @@ private final class DropTargetCardView: NSView {
 
     override func mouseExited(with event: NSEvent) {
         isPointerHovered = false
+        isPressed = false
+        updateVisualStyle(animated: true)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        isPressed = true
         updateVisualStyle(animated: true)
     }
 
     override func mouseUp(with event: NSEvent) {
         let pt = convert(event.locationInWindow, from: nil)
-        guard bounds.contains(pt) else { return }
+        let inside = bounds.contains(pt)
+        isPressed = false
+        updateVisualStyle(animated: true)
+        guard inside else { return }
         onClick?(targetID)
     }
 
@@ -411,7 +422,7 @@ public final class DropPanelController {
     public var onSessionStateChanged: ((QuickDropSessionState, StatusItemMorphView.ExitStyle?) -> Void)?
 
     private let panel: NonActivatingPanel
-    private let vibrancyView: BorderedVibrancyView
+    private let glassSurface: LiquidGlassSurfaceView
     private let containerView: DropPanelContainerView
     private let headerIcon = NSImageView()
     private let headerTitleLabel = NSTextField(labelWithString: "拖放至目标发送")
@@ -452,7 +463,8 @@ public final class DropPanelController {
     internal var visibleExperimentalTargetIDsForTesting: [ShareTargetID] { visibleExperimentalTargetIDs }
     internal var isExperimentalSectionVisibleForTesting: Bool { !experimentalCardsStack.isHidden }
     internal var panelSizeForTesting: NSSize { panel.frame.size }
-    internal var vibrancyMaskImageForTesting: NSImage? { vibrancyView.maskImage }
+    internal var vibrancyMaskImageForTesting: NSImage? { glassSurface.classicMaskImageForTesting }
+    internal var isUsingNativeLiquidGlassForTesting: Bool { glassSurface.isUsingNativeLiquidGlassForTesting }
 
     internal func handlePanelDragEnteredForTesting() {
         handlePanelDragEntered()
@@ -492,15 +504,25 @@ public final class DropPanelController {
         rootContainer.autoresizingMask = [.width, .height]
         self.containerView = rootContainer
 
-        let vibrancy = BorderedVibrancyView(frame: initialRect)
-        vibrancy.autoresizingMask = [.width, .height]
-        self.vibrancyView = vibrancy
-        rootContainer.addSubview(vibrancy)
+        let surface = LiquidGlassSurfaceView(
+            frame: initialRect,
+            initialIntensity: store.liquidGlassIntensity,
+            interactiveGlass: true
+        )
+        surface.autoresizingMask = [.width, .height]
+        self.glassSurface = surface
+        rootContainer.addSubview(surface)
 
         panel.contentView = rootContainer
 
         buildUI()
         wireCallbacks()
+    }
+
+    /// Updates Liquid Glass intensity live in O(1) to stay visually unified with the main panel.
+    public func setLiquidGlassIntensity(_ intensity: Double) {
+        glassSurface.intensity = intensity
+        panel.invalidateShadow()
     }
 
     deinit {
@@ -669,13 +691,13 @@ public final class DropPanelController {
         rootStack.alignment = .leading
         rootStack.spacing = 8
         rootStack.translatesAutoresizingMaskIntoConstraints = false
-        vibrancyView.addSubview(rootStack)
+        glassSurface.contentContainer.addSubview(rootStack)
 
         NSLayoutConstraint.activate([
-            rootStack.topAnchor.constraint(equalTo: vibrancyView.topAnchor, constant: 11),
-            rootStack.bottomAnchor.constraint(equalTo: vibrancyView.bottomAnchor, constant: -10),
-            rootStack.leadingAnchor.constraint(equalTo: vibrancyView.leadingAnchor, constant: 12),
-            rootStack.trailingAnchor.constraint(equalTo: vibrancyView.trailingAnchor, constant: -12),
+            rootStack.topAnchor.constraint(equalTo: glassSurface.contentContainer.topAnchor, constant: 12),
+            rootStack.bottomAnchor.constraint(equalTo: glassSurface.contentContainer.bottomAnchor, constant: -10),
+            rootStack.leadingAnchor.constraint(equalTo: glassSurface.contentContainer.leadingAnchor, constant: 12),
+            rootStack.trailingAnchor.constraint(equalTo: glassSurface.contentContainer.trailingAnchor, constant: -12),
         ])
 
         // Header Row

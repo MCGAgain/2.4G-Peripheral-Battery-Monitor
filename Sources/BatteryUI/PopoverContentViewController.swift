@@ -1,12 +1,14 @@
 import AppKit
 import BatteryCore
+import QuartzCore
 
 private final class SubtleCardView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        layer?.cornerRadius = 8
+        layer?.cornerRadius = 11
         layer?.masksToBounds = true
+        layer?.borderWidth = 0.5
         translatesAutoresizingMaskIntoConstraints = false
     }
 
@@ -17,7 +19,13 @@ private final class SubtleCardView: NSView {
     override var wantsUpdateLayer: Bool { true }
 
     override func updateLayer() {
-        layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.055).cgColor
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(isDark ? 0.075 : 0.055).cgColor
+            layer?.borderColor = (isDark
+                ? NSColor.white.withAlphaComponent(0.13)
+                : NSColor.labelColor.withAlphaComponent(0.075)).cgColor
+        }
     }
 }
 
@@ -31,11 +39,12 @@ private final class InteractiveQuickDropRowView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        layer?.cornerRadius = 8
+        layer?.cornerRadius = 11
         layer?.masksToBounds = true
+        layer?.borderWidth = 0.5
         translatesAutoresizingMaskIntoConstraints = false
         setupContent()
-        updateBackground()
+        updateAppearance(animated: false)
     }
 
     required init?(coder: NSCoder) {
@@ -56,7 +65,7 @@ private final class InteractiveQuickDropRowView: NSView {
         row.spacing = 6
         row.translatesAutoresizingMaskIntoConstraints = false
 
-        let iconConfig = NSImage.SymbolConfiguration(pointSize: 11, weight: .medium)
+        let iconConfig = NSImage.SymbolConfiguration(pointSize: 11.5, weight: .medium)
         let iconImg = NSImage(systemSymbolName: "paperplane.fill", accessibilityDescription: "隔空快传")?
             .withSymbolConfiguration(iconConfig)
         iconImg?.isTemplate = true
@@ -91,11 +100,11 @@ private final class InteractiveQuickDropRowView: NSView {
 
         addSubview(row)
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 32),
+            heightAnchor.constraint(equalToConstant: 34),
             row.topAnchor.constraint(equalTo: topAnchor, constant: 6),
             row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
-            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 9),
-            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -9),
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
         ])
     }
 
@@ -116,59 +125,85 @@ private final class InteractiveQuickDropRowView: NSView {
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        updateBackground()
+        updateAppearance(animated: false)
     }
 
-    private func updateBackground() {
-        let alpha: CGFloat
-        if isPressed {
-            alpha = 0.12
-        } else if isHovered {
-            alpha = 0.09
-        } else {
-            alpha = 0.055
-        }
+    private func updateAppearance(animated: Bool) {
         effectiveAppearance.performAsCurrentDrawingAppearance {
+            let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            let alpha: CGFloat
+            if isPressed {
+                alpha = isDark ? 0.16 : 0.12
+            } else if isHovered {
+                alpha = isDark ? 0.115 : 0.09
+            } else {
+                alpha = isDark ? 0.075 : 0.055
+            }
             layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(alpha).cgColor
+            layer?.borderColor = (isDark
+                ? NSColor.white.withAlphaComponent(isHovered ? 0.22 : 0.13)
+                : NSColor.labelColor.withAlphaComponent(isHovered ? 0.13 : 0.075)).cgColor
         }
+
+        guard let layer else { return }
+        let targetScale: CGFloat = isPressed ? 0.975 : 1.0
+        let transform: CATransform3D
+        if targetScale != 1.0 && bounds.width > 0 && bounds.height > 0 {
+            let cx = bounds.width / 2.0
+            let cy = bounds.height / 2.0
+            var t = CATransform3DIdentity
+            t = CATransform3DTranslate(t, cx, cy, 0)
+            t = CATransform3DScale(t, targetScale, targetScale, 1.0)
+            t = CATransform3DTranslate(t, -cx, -cy, 0)
+            transform = t
+        } else {
+            transform = CATransform3DIdentity
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(!animated || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        CATransaction.setAnimationDuration(isPressed ? 0.10 : 0.14)
+        CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0))
+        layer.transform = transform
+        CATransaction.commit()
     }
 
     override func mouseEntered(with event: NSEvent) {
         isHovered = true
-        updateBackground()
+        updateAppearance(animated: true)
     }
 
     override func mouseExited(with event: NSEvent) {
         isHovered = false
         isPressed = false
-        updateBackground()
+        updateAppearance(animated: true)
     }
 
     override func mouseDown(with event: NSEvent) {
         isPressed = true
-        updateBackground()
+        updateAppearance(animated: true)
     }
 
     override func mouseUp(with event: NSEvent) {
         let pt = convert(event.locationInWindow, from: nil)
         let inside = bounds.contains(pt)
         isPressed = false
-        updateBackground()
+        updateAppearance(animated: true)
         if inside {
             onClick?()
         }
     }
 }
 
-/// Stats-style frosted-glass popover content with a clean Dashboard view and an in-place
-/// Settings & Multi-Device Management control page.
+/// Apple Control Center inspired popover content with compact dual-horizon device cards,
+/// unified daily active usage + sparkline card, Quick Drop entry, and in-place Settings
+/// including live Liquid Glass intensity control.
 public final class PopoverContentViewController: NSViewController {
     private enum Page {
         case dashboard
         case settings
     }
 
-    public static let preferredWidth: CGFloat = 288
+    public static let preferredWidth: CGFloat = 308
 
     private let store: BatteryStore
     private let onRefresh: () -> Void
@@ -192,13 +227,18 @@ public final class PopoverContentViewController: NSViewController {
 
     private let dashboardContainer = NSStackView()
     private let cardsGridStack = NSStackView()
+    private let activityCard = SubtleCardView()
+    private let usageRowsStack = NSStackView()
     private let sparklineView = BatterySparklineView()
-    private let detailsStack = NSStackView()
+    private let emptyDetailsStack = NSStackView()
     private let quickDropActionRow = InteractiveQuickDropRowView()
+    private let footerStatusLabel = NSTextField(labelWithString: "BatteryMonitor")
 
     private let settingsContainer = NSStackView()
     private let managedDevicesStack = NSStackView()
     private let layoutStack = NSStackView()
+    private let glassSlider = NSSlider()
+    private let glassValueLabel = NSTextField(labelWithString: "65%")
     private let quickDropSwitch = NSSwitch()
     private let shareTargetsStack = NSStackView()
     private let loginSwitch = NSSwitch()
@@ -247,6 +287,11 @@ public final class PopoverContentViewController: NSViewController {
         onPickFilesForQuickDrop?()
     }
 
+    internal func setGlassSliderForTesting(_ value: Double) {
+        glassSlider.doubleValue = value
+        handleGlassSliderChanged(glassSlider)
+    }
+
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
@@ -264,14 +309,13 @@ public final class PopoverContentViewController: NSViewController {
 
         NSLayoutConstraint.activate([
             container.widthAnchor.constraint(equalToConstant: Self.preferredWidth),
-            rootStack.topAnchor.constraint(equalTo: container.topAnchor, constant: 12),
+            rootStack.topAnchor.constraint(equalTo: container.topAnchor, constant: 13),
             rootStack.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -12),
             rootStack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 14),
             rootStack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -14),
         ])
 
         buildHeader()
-        rootStack.addArrangedSubview(makeSeparator())
         rootStack.addArrangedSubview(dashboardContainer)
         rootStack.addArrangedSubview(settingsContainer)
         buildDashboardContainer()
@@ -343,7 +387,7 @@ public final class PopoverContentViewController: NSViewController {
         backButton.target = self
         backButton.action = #selector(handleBackClicked)
 
-        titleLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        titleLabel.font = .systemFont(ofSize: 13.5, weight: .semibold)
         titleLabel.textColor = .labelColor
 
         let spacer = NSView()
@@ -378,7 +422,7 @@ public final class PopoverContentViewController: NSViewController {
     private func buildDashboardContainer() {
         dashboardContainer.orientation = .vertical
         dashboardContainer.alignment = .leading
-        dashboardContainer.spacing = 10
+        dashboardContainer.spacing = 9
         dashboardContainer.translatesAutoresizingMaskIntoConstraints = false
 
         cardsGridStack.orientation = .vertical
@@ -386,26 +430,81 @@ public final class PopoverContentViewController: NSViewController {
         cardsGridStack.spacing = 8
         cardsGridStack.translatesAutoresizingMaskIntoConstraints = false
 
-        detailsStack.orientation = .vertical
-        detailsStack.alignment = .leading
-        detailsStack.spacing = 5
-        detailsStack.translatesAutoresizingMaskIntoConstraints = false
+        // Unified Activity Card: Today's Active Usage + Embedded Battery Sparkline
+        let activityInner = NSStackView()
+        activityInner.orientation = .vertical
+        activityInner.alignment = .leading
+        activityInner.spacing = 6
+        activityInner.translatesAutoresizingMaskIntoConstraints = false
+
+        let usageHeader = NSStackView()
+        usageHeader.orientation = .horizontal
+        usageHeader.alignment = .centerY
+        usageHeader.translatesAutoresizingMaskIntoConstraints = false
+
+        let usageTitle = NSTextField(labelWithString: "今日使用")
+        usageTitle.font = .systemFont(ofSize: 10.5, weight: .semibold)
+        usageTitle.textColor = .secondaryLabelColor
+
+        let usageSpacer = NSView()
+        usageSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        let usageSub = NSTextField(labelWithString: "活跃时长")
+        usageSub.font = .systemFont(ofSize: 9.5, weight: .regular)
+        usageSub.textColor = .tertiaryLabelColor
+
+        usageHeader.addArrangedSubview(usageTitle)
+        usageHeader.addArrangedSubview(usageSpacer)
+        usageHeader.addArrangedSubview(usageSub)
+
+        usageRowsStack.orientation = .vertical
+        usageRowsStack.alignment = .leading
+        usageRowsStack.spacing = 4
+        usageRowsStack.translatesAutoresizingMaskIntoConstraints = false
+
+        let innerDivider = NSBox()
+        innerDivider.boxType = .separator
+        innerDivider.translatesAutoresizingMaskIntoConstraints = false
+
+        sparklineView.drawsOwnBackground = false
+
+        activityInner.addArrangedSubview(usageHeader)
+        activityInner.addArrangedSubview(usageRowsStack)
+        activityInner.addArrangedSubview(innerDivider)
+        activityInner.addArrangedSubview(sparklineView)
+
+        activityCard.addSubview(activityInner)
+        NSLayoutConstraint.activate([
+            activityInner.topAnchor.constraint(equalTo: activityCard.topAnchor, constant: 8),
+            activityInner.bottomAnchor.constraint(equalTo: activityCard.bottomAnchor, constant: -6),
+            activityInner.leadingAnchor.constraint(equalTo: activityCard.leadingAnchor, constant: 10),
+            activityInner.trailingAnchor.constraint(equalTo: activityCard.trailingAnchor, constant: -10),
+            usageHeader.widthAnchor.constraint(equalTo: activityInner.widthAnchor),
+            usageRowsStack.widthAnchor.constraint(equalTo: activityInner.widthAnchor),
+            innerDivider.widthAnchor.constraint(equalTo: activityInner.widthAnchor),
+            sparklineView.widthAnchor.constraint(equalTo: activityInner.widthAnchor),
+            sparklineView.heightAnchor.constraint(equalToConstant: 44),
+        ])
+
+        emptyDetailsStack.orientation = .vertical
+        emptyDetailsStack.alignment = .leading
+        emptyDetailsStack.spacing = 4
+        emptyDetailsStack.translatesAutoresizingMaskIntoConstraints = false
 
         let footerRow = NSStackView()
         footerRow.orientation = .horizontal
         footerRow.alignment = .centerY
         footerRow.translatesAutoresizingMaskIntoConstraints = false
 
-        let versionLabel = NSTextField(labelWithString: "BatteryMonitor")
-        versionLabel.font = .systemFont(ofSize: 10.5, weight: .regular)
-        versionLabel.textColor = .tertiaryLabelColor
+        footerStatusLabel.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
+        footerStatusLabel.textColor = .tertiaryLabelColor
 
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
         let quitBtn = makeMinimalTextButton(title: "退出", action: #selector(handleQuitClicked))
 
-        footerRow.addArrangedSubview(versionLabel)
+        footerRow.addArrangedSubview(footerStatusLabel)
         footerRow.addArrangedSubview(spacer)
         footerRow.addArrangedSubview(quitBtn)
 
@@ -414,9 +513,8 @@ public final class PopoverContentViewController: NSViewController {
         }
 
         dashboardContainer.addArrangedSubview(cardsGridStack)
-        dashboardContainer.addArrangedSubview(sparklineView)
-        dashboardContainer.addArrangedSubview(makeSeparator())
-        dashboardContainer.addArrangedSubview(detailsStack)
+        dashboardContainer.addArrangedSubview(activityCard)
+        dashboardContainer.addArrangedSubview(emptyDetailsStack)
         dashboardContainer.addArrangedSubview(quickDropActionRow)
         dashboardContainer.addArrangedSubview(makeSeparator())
         dashboardContainer.addArrangedSubview(footerRow)
@@ -424,9 +522,8 @@ public final class PopoverContentViewController: NSViewController {
         NSLayoutConstraint.activate([
             dashboardContainer.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             cardsGridStack.widthAnchor.constraint(equalTo: dashboardContainer.widthAnchor),
-            sparklineView.widthAnchor.constraint(equalTo: dashboardContainer.widthAnchor),
-            sparklineView.heightAnchor.constraint(equalToConstant: 48),
-            detailsStack.widthAnchor.constraint(equalTo: dashboardContainer.widthAnchor),
+            activityCard.widthAnchor.constraint(equalTo: dashboardContainer.widthAnchor),
+            emptyDetailsStack.widthAnchor.constraint(equalTo: dashboardContainer.widthAnchor),
             quickDropActionRow.widthAnchor.constraint(equalTo: dashboardContainer.widthAnchor),
             footerRow.widthAnchor.constraint(equalTo: dashboardContainer.widthAnchor),
         ])
@@ -438,7 +535,7 @@ public final class PopoverContentViewController: NSViewController {
         settingsContainer.spacing = 10
         settingsContainer.translatesAutoresizingMaskIntoConstraints = false
 
-        // 1. Multi-device management section
+        // 1. Multi-device management
         settingsContainer.addArrangedSubview(makeSectionHeader("设备管理"))
         managedDevicesStack.orientation = .vertical
         managedDevicesStack.alignment = .leading
@@ -447,7 +544,7 @@ public final class PopoverContentViewController: NSViewController {
         settingsContainer.addArrangedSubview(managedDevicesStack)
         settingsContainer.addArrangedSubview(makeSeparator())
 
-        // 2. Menu bar layout picker
+        // 2. Menu bar layout
         settingsContainer.addArrangedSubview(makeSectionHeader("菜单栏样式"))
         layoutStack.orientation = .vertical
         layoutStack.alignment = .leading
@@ -456,7 +553,13 @@ public final class PopoverContentViewController: NSViewController {
         settingsContainer.addArrangedSubview(layoutStack)
         settingsContainer.addArrangedSubview(makeSeparator())
 
-        // 3. General toggles (Login item + 20/10/5% Low battery notifications)
+        // 3. Appearance: Liquid Glass intensity slider
+        settingsContainer.addArrangedSubview(makeSectionHeader("外观"))
+        let glassCard = makeGlassIntensityCard()
+        settingsContainer.addArrangedSubview(glassCard)
+        settingsContainer.addArrangedSubview(makeSeparator())
+
+        // 4. General toggles
         settingsContainer.addArrangedSubview(makeSectionHeader("通用"))
 
         loginSwitch.controlSize = .mini
@@ -483,7 +586,7 @@ public final class PopoverContentViewController: NSViewController {
 
         settingsContainer.addArrangedSubview(makeSeparator())
 
-        // 4. Cross-Device Quick Drop settings
+        // 5. Cross-Device Quick Drop settings
         settingsContainer.addArrangedSubview(makeSectionHeader("隔空快传"))
 
         quickDropSwitch.controlSize = .mini
@@ -506,15 +609,99 @@ public final class PopoverContentViewController: NSViewController {
             settingsContainer.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             managedDevicesStack.widthAnchor.constraint(equalTo: settingsContainer.widthAnchor),
             layoutStack.widthAnchor.constraint(equalTo: settingsContainer.widthAnchor),
+            glassCard.widthAnchor.constraint(equalTo: settingsContainer.widthAnchor),
             shareTargetsStack.widthAnchor.constraint(equalTo: settingsContainer.widthAnchor),
         ])
+    }
+
+    private func makeGlassIntensityCard() -> NSView {
+        let card = SubtleCardView()
+
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 6
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        let topRow = NSStackView()
+        topRow.orientation = .horizontal
+        topRow.alignment = .centerY
+        topRow.translatesAutoresizingMaskIntoConstraints = false
+
+        let titleText = LiquidGlassSurfaceView.supportsNativeLiquidGlass ? "液态玻璃" : "磨砂通透度"
+        let label = NSTextField(labelWithString: titleText)
+        label.font = .systemFont(ofSize: 11.5, weight: .medium)
+        label.textColor = .labelColor
+
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        glassValueLabel.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .medium)
+        glassValueLabel.textColor = .secondaryLabelColor
+        glassValueLabel.alignment = .right
+
+        topRow.addArrangedSubview(label)
+        topRow.addArrangedSubview(spacer)
+        topRow.addArrangedSubview(glassValueLabel)
+
+        glassSlider.minValue = 0.0
+        glassSlider.maxValue = 1.0
+        glassSlider.doubleValue = store.liquidGlassIntensity
+        glassSlider.isContinuous = true
+        glassSlider.controlSize = .small
+        glassSlider.target = self
+        glassSlider.action = #selector(handleGlassSliderChanged(_:))
+        glassSlider.translatesAutoresizingMaskIntoConstraints = false
+
+        let scaleRow = NSStackView()
+        scaleRow.orientation = .horizontal
+        scaleRow.alignment = .centerY
+        scaleRow.translatesAutoresizingMaskIntoConstraints = false
+
+        let leftHint = NSTextField(labelWithString: "经典磨砂")
+        leftHint.font = .systemFont(ofSize: 9.5, weight: .regular)
+        leftHint.textColor = .tertiaryLabelColor
+
+        let scaleSpacer = NSView()
+        scaleSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        let rightHint = NSTextField(labelWithString: LiquidGlassSurfaceView.supportsNativeLiquidGlass ? "通透液态" : "通透玻璃")
+        rightHint.font = .systemFont(ofSize: 9.5, weight: .regular)
+        rightHint.textColor = .tertiaryLabelColor
+
+        scaleRow.addArrangedSubview(leftHint)
+        scaleRow.addArrangedSubview(scaleSpacer)
+        scaleRow.addArrangedSubview(rightHint)
+
+        stack.addArrangedSubview(topRow)
+        stack.addArrangedSubview(glassSlider)
+        stack.addArrangedSubview(scaleRow)
+
+        card.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 8),
+            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -7),
+            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
+            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
+            topRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            glassSlider.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            scaleRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
+        ])
+        updateGlassValueLabel(for: store.liquidGlassIntensity)
+        return card
+    }
+
+    private func updateGlassValueLabel(for intensity: Double) {
+        let pct = Int(round(min(1.0, max(0.0, intensity)) * 100))
+        glassValueLabel.stringValue = pct == 0 ? "经典磨砂" : "\(pct)%"
     }
 
     // MARK: - Dynamic Rebuild
 
     private func rebuildDashboard(devices: [DeviceSnapshot]) {
         clearStack(cardsGridStack)
-        clearStack(detailsStack)
+        clearStack(usageRowsStack)
+        clearStack(emptyDetailsStack)
         gaugesByDeviceID.removeAll()
         quickDropActionRow.isHidden = !store.quickDropEnabled || onPickFilesForQuickDrop == nil
 
@@ -546,12 +733,16 @@ public final class PopoverContentViewController: NSViewController {
             cardsGridStack.addArrangedSubview(emptyCard)
             emptyCard.widthAnchor.constraint(equalTo: cardsGridStack.widthAnchor).isActive = true
 
-            sparklineView.isHidden = true
-            detailsStack.addArrangedSubview(makeDetailRow(label: "支持驱动", value: "Rongyuan 2.4G / Xiaomi 4 Pro"))
+            activityCard.isHidden = true
+            emptyDetailsStack.isHidden = false
+            let driverRow = makeDetailRow(label: "支持驱动", value: "Rongyuan 2.4G / Xiaomi 4 Pro")
+            emptyDetailsStack.addArrangedSubview(driverRow)
+            driverRow.widthAnchor.constraint(equalTo: emptyDetailsStack.widthAnchor).isActive = true
+            footerStatusLabel.stringValue = "BatteryMonitor"
             return
         }
 
-        // Pair cards into 2-column rows
+        // Pair cards into balanced 2-column rows
         var idx = 0
         while idx < devices.count {
             let row = NSStackView()
@@ -571,27 +762,18 @@ public final class PopoverContentViewController: NSViewController {
             idx += 2
         }
 
-        sparklineView.isHidden = false
+        // Unified Activity Card: per-device today's active usage + sparkline
+        activityCard.isHidden = false
+        emptyDetailsStack.isHidden = true
+        for device in devices {
+            let row = makeUsageRow(for: device)
+            usageRowsStack.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: usageRowsStack.widthAnchor).isActive = true
+        }
         sparklineView.update(devices: devices)
 
-        for device in devices {
-            let valueText: String
-            if device.state == .disconnected {
-                valueText = "未连接"
-            } else if device.state == .online && device.isWired {
-                valueText = "USB 有线 · \(device.descriptor.usbIdentifier)"
-            } else {
-                valueText = "\(device.descriptor.transportLabel) · \(device.descriptor.usbIdentifier)"
-            }
-            let row = makeDetailRow(label: device.descriptor.name, value: valueText)
-            detailsStack.addArrangedSubview(row)
-            row.widthAnchor.constraint(equalTo: detailsStack.widthAnchor).isActive = true
-        }
-
         let latestUpdate = devices.compactMap(\.lastUpdated).max()
-        let updateRow = makeDetailRow(label: "上次更新", value: formatLastUpdated(latestUpdate))
-        detailsStack.addArrangedSubview(updateRow)
-        updateRow.widthAnchor.constraint(equalTo: detailsStack.widthAnchor).isActive = true
+        footerStatusLabel.stringValue = "上次更新 \(formatLastUpdated(latestUpdate))"
     }
 
     private func rebuildSettings(devices: [DeviceSnapshot]) {
@@ -629,6 +811,9 @@ public final class PopoverContentViewController: NSViewController {
             layoutButtonToLayout[ObjectIdentifier(btn)] = layout
             layoutStack.addArrangedSubview(btn)
         }
+
+        glassSlider.doubleValue = store.liquidGlassIntensity
+        updateGlassValueLabel(for: store.liquidGlassIntensity)
 
         let loginState = loginItemStatus()
         loginSwitch.state = loginState.enabled ? .on : .off
@@ -670,6 +855,73 @@ public final class PopoverContentViewController: NSViewController {
             shareTargetsStack.addArrangedSubview(expFootnote)
             expFootnote.widthAnchor.constraint(equalTo: shareTargetsStack.widthAnchor).isActive = true
         }
+    }
+
+    private func makeUsageRow(for snapshot: DeviceSnapshot) -> NSView {
+        let row = NSStackView()
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 5
+        row.translatesAutoresizingMaskIntoConstraints = false
+
+        let symbolName: String
+        switch snapshot.descriptor.kind {
+        case .keyboard: symbolName = "keyboard"
+        case .mouse: symbolName = "computermouse"
+        case .headset: symbolName = "headphones"
+        case .gamepad: symbolName = "gamecontroller"
+        }
+        let iconConfig = NSImage.SymbolConfiguration(pointSize: 10, weight: .medium)
+        let iconImg = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
+            .withSymbolConfiguration(iconConfig)
+        iconImg?.isTemplate = true
+        let iconView = NSImageView()
+        iconView.image = iconImg
+        iconView.contentTintColor = .secondaryLabelColor
+        iconView.setContentHuggingPriority(.required, for: .horizontal)
+
+        let nameLabel = NSTextField(labelWithString: snapshot.descriptor.name)
+        nameLabel.font = .systemFont(ofSize: 11, weight: .medium)
+        nameLabel.textColor = .labelColor
+        nameLabel.lineBreakMode = .byTruncatingTail
+
+        let idLabel = NSTextField(labelWithString: snapshot.descriptor.usbIdentifier)
+        idLabel.font = .monospacedSystemFont(ofSize: 9.0, weight: .regular)
+        idLabel.textColor = .tertiaryLabelColor
+        idLabel.setContentHuggingPriority(.required, for: .horizontal)
+
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        let durationText: String
+        if snapshot.todayActiveSeconds >= 60 {
+            durationText = DeviceUsageFormatter.formatDuration(snapshot.todayActiveSeconds)
+        } else if snapshot.state == .online {
+            durationText = "< 1分钟"
+        } else {
+            durationText = "--"
+        }
+
+        let valueLabel = NSTextField(labelWithString: durationText)
+        valueLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+        valueLabel.textColor = snapshot.todayActiveSeconds >= 60 ? .labelColor : .tertiaryLabelColor
+        valueLabel.alignment = .right
+        valueLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        row.addArrangedSubview(iconView)
+        row.addArrangedSubview(nameLabel)
+        row.addArrangedSubview(idLabel)
+        row.addArrangedSubview(spacer)
+        row.addArrangedSubview(valueLabel)
+
+        var tips = ["今日活跃使用：\(snapshot.todayActiveSeconds >= 60 ? DeviceUsageFormatter.formatDuration(snapshot.todayActiveSeconds) : (snapshot.state == .online ? "不足 1 分钟" : "暂无记录"))"]
+        if snapshot.yesterdayActiveSeconds >= 60 {
+            tips.append("昨日活跃使用：\(DeviceUsageFormatter.formatDuration(snapshot.yesterdayActiveSeconds))")
+        }
+        tips.append("仅基于设备在线状态 O(1) 统计，不监听键鼠输入")
+        row.toolTip = tips.joined(separator: "\n")
+
+        return row
     }
 
     private func makeShareTargetSettingRow(for target: ShareTargetID) -> NSView {
@@ -801,13 +1053,13 @@ public final class PopoverContentViewController: NSViewController {
         gaugesByDeviceID[snapshot.descriptor.id] = gauge
 
         let nameLabel = NSTextField(labelWithString: snapshot.descriptor.name)
-        nameLabel.font = .systemFont(ofSize: 11.5, weight: .medium)
+        nameLabel.font = .systemFont(ofSize: 12, weight: .semibold)
         nameLabel.textColor = .labelColor
         nameLabel.lineBreakMode = .byTruncatingTail
         nameLabel.alignment = .center
 
         let statusLabel = NSTextField(labelWithString: snapshot.localizedStatusLabel)
-        statusLabel.font = .systemFont(ofSize: 10.5, weight: .regular)
+        statusLabel.font = .systemFont(ofSize: 10, weight: .regular)
         statusLabel.textColor = .secondaryLabelColor
         statusLabel.alignment = .center
 
@@ -837,21 +1089,21 @@ public final class PopoverContentViewController: NSViewController {
                 runtimeStack.addArrangedSubview(realWorldLabel)
             }
             stack.addArrangedSubview(runtimeStack)
-            card.toolTip = estimate.tooltipText
+            card.toolTip = "\(snapshot.descriptor.transportLabel) · \(snapshot.descriptor.usbIdentifier)\n\(estimate.tooltipText)"
         } else if snapshot.state == .online && !snapshot.isCharging {
             let learningLabel = NSTextField(labelWithString: "统计耗电中")
             learningLabel.font = .systemFont(ofSize: 9.5, weight: .regular)
             learningLabel.textColor = .tertiaryLabelColor
             learningLabel.alignment = .center
             stack.addArrangedSubview(learningLabel)
-            card.toolTip = "收集到有效电量下降后将估算连续使用时长，跨日后自动估算实际可用天数"
+            card.toolTip = "\(snapshot.descriptor.transportLabel) · \(snapshot.descriptor.usbIdentifier)\n收集到有效电量下降后将估算连续使用时长，跨日后自动估算实际待机时长"
         }
 
         card.addSubview(stack)
         NSLayoutConstraint.activate([
             gauge.widthAnchor.constraint(equalToConstant: 64),
             gauge.heightAnchor.constraint(equalToConstant: 64),
-            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 10),
+            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 11),
             stack.bottomAnchor.constraint(lessThanOrEqualTo: card.bottomAnchor, constant: -10),
             stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 8),
             stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -8),
@@ -1049,6 +1301,13 @@ public final class PopoverContentViewController: NSViewController {
         guard let layout = layoutButtonToLayout[ObjectIdentifier(sender)] else { return }
         store.layout = layout
         reloadData()
+    }
+
+    @objc private func handleGlassSliderChanged(_ sender: NSSlider) {
+        let value = min(1.0, max(0.0, sender.doubleValue))
+        updateGlassValueLabel(for: value)
+        // Live 1:1 update without calling reloadData() -> silky smooth 120fps drag preview
+        store.liquidGlassIntensity = value
     }
 
     @objc private func handleDeviceVisibilitySwitchChanged(_ sender: NSSwitch) {

@@ -1,7 +1,8 @@
 import AppKit
+import QuartzCore
 
 internal final class BorderedVibrancyView: NSVisualEffectView {
-    static let cornerRadius: CGFloat = 12
+    static let cornerRadius: CGFloat = 16
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -67,13 +68,14 @@ internal final class NonActivatingPanel: NSPanel {
     }
 }
 
-/// Manages a native Stats-style borderless floating popover anchored cleanly beneath the menu bar item.
-/// Global & local event monitors exist ONLY while the panel is visible (zero idle overhead).
+/// Manages a native Apple-style borderless floating popover anchored cleanly beneath the menu bar item.
+/// Supports both Apple's native Liquid Glass (`NSGlassEffectView` on macOS 26+) and classic frosted
+/// vibrancy (`NSVisualEffectView`), with smooth origin-aware entrance and zero idle GPU overhead.
 public final class FloatingPanelController {
     internal let activatesOnOpenForEscHandling = true
 
     private let panel: NonActivatingPanel
-    private let vibrancyView: BorderedVibrancyView
+    private let glassSurface: LiquidGlassSurfaceView
     private let scrollView: NSScrollView
     private let contentController: PopoverContentViewController
     private var anchorButton: NSStatusBarButton?
@@ -82,14 +84,21 @@ public final class FloatingPanelController {
     private var localKeyMonitor: Any?
 
     internal var vibrancyMaskImageForTesting: NSImage? {
-        vibrancyView.maskImage
+        glassSurface.classicMaskImageForTesting
+    }
+
+    internal var isUsingNativeLiquidGlassForTesting: Bool {
+        glassSurface.isUsingNativeLiquidGlassForTesting
     }
 
     public var isShown: Bool {
         panel.isVisible
     }
 
-    public init(contentViewController: PopoverContentViewController) {
+    public init(
+        contentViewController: PopoverContentViewController,
+        initialGlassIntensity: Double = 0.65
+    ) {
         self.contentController = contentViewController
 
         let width = PopoverContentViewController.preferredWidth
@@ -113,10 +122,14 @@ public final class FloatingPanelController {
         rootContainer.layer?.backgroundColor = NSColor.clear.cgColor
         rootContainer.autoresizingMask = [.width, .height]
 
-        let vibrancy = BorderedVibrancyView(frame: initialRect)
-        vibrancy.autoresizingMask = [.width, .height]
-        self.vibrancyView = vibrancy
-        rootContainer.addSubview(vibrancy)
+        let surface = LiquidGlassSurfaceView(
+            frame: initialRect,
+            initialIntensity: initialGlassIntensity,
+            interactiveGlass: false
+        )
+        surface.autoresizingMask = [.width, .height]
+        self.glassSurface = surface
+        rootContainer.addSubview(surface)
 
         let scroll = NSScrollView(frame: initialRect)
         scroll.translatesAutoresizingMaskIntoConstraints = false
@@ -130,7 +143,7 @@ public final class FloatingPanelController {
         clipView.drawsBackground = false
         scroll.contentView = clipView
         self.scrollView = scroll
-        vibrancy.addSubview(scroll)
+        surface.contentContainer.addSubview(scroll)
 
         contentViewController.loadView()
         let contentView = contentViewController.view
@@ -138,10 +151,10 @@ public final class FloatingPanelController {
         scroll.documentView = contentView
 
         NSLayoutConstraint.activate([
-            scroll.topAnchor.constraint(equalTo: vibrancy.topAnchor),
-            scroll.bottomAnchor.constraint(equalTo: vibrancy.bottomAnchor),
-            scroll.leadingAnchor.constraint(equalTo: vibrancy.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: vibrancy.trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: surface.contentContainer.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: surface.contentContainer.bottomAnchor),
+            scroll.leadingAnchor.constraint(equalTo: surface.contentContainer.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: surface.contentContainer.trailingAnchor),
             contentView.topAnchor.constraint(equalTo: clipView.topAnchor),
             contentView.leadingAnchor.constraint(equalTo: clipView.leadingAnchor),
             contentView.trailingAnchor.constraint(equalTo: clipView.trailingAnchor),
@@ -162,6 +175,12 @@ public final class FloatingPanelController {
         removeEventMonitors()
     }
 
+    /// Updates Liquid Glass intensity live in O(1) without rebuilding any content views.
+    public func setLiquidGlassIntensity(_ intensity: Double) {
+        glassSurface.intensity = intensity
+        panel.invalidateShadow()
+    }
+
     public func toggle(relativeTo button: NSStatusBarButton) {
         if isShown {
             close()
@@ -180,16 +199,47 @@ public final class FloatingPanelController {
         }
 
         contentController.showDashboard()
-        positionPanel(relativeTo: button, resetScroll: true)
+        let finalFrame = computeFrame(relativeTo: button)
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+
+        if reduceMotion {
+            panel.setFrame(finalFrame, display: true)
+            panel.alphaValue = 0.0
+        } else {
+            let startFrame = NSRect(
+                x: finalFrame.origin.x,
+                y: finalFrame.origin.y + 5,
+                width: finalFrame.width,
+                height: finalFrame.height
+            )
+            panel.setFrame(startFrame, display: true)
+            panel.alphaValue = 0.0
+        }
+
+        scrollView.contentView.scroll(to: .zero)
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        panel.invalidateShadow()
+
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
         contentController.setPopoverVisible(true)
         installEventMonitors()
+
+        // Emil Kowalski / Apple strong ease-out origin-aware entrance (180ms, zero overshoot)
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = reduceMotion ? 0.10 : 0.18
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
+            panel.animator().alphaValue = 1.0
+            if !reduceMotion {
+                panel.animator().setFrame(finalFrame, display: true)
+            }
+        }
     }
 
     internal func showForTesting() {
         contentController.showDashboard()
         panel.contentView?.layoutSubtreeIfNeeded()
+        panel.alphaValue = 1.0
         panel.orderFrontRegardless()
         contentController.setPopoverVisible(true)
         installEventMonitors()
@@ -218,13 +268,17 @@ public final class FloatingPanelController {
 
     private func updateFrameIfVisible() {
         guard panel.isVisible, let button = anchorButton else { return }
-        positionPanel(relativeTo: button, resetScroll: false)
+        let frame = computeFrame(relativeTo: button)
+        panel.setFrame(frame, display: true)
+        panel.invalidateShadow()
     }
 
-    private func positionPanel(relativeTo button: NSStatusBarButton, resetScroll: Bool) {
-        guard let buttonWindow = button.window else { return }
+    private func computeFrame(relativeTo button: NSStatusBarButton) -> NSRect {
+        guard let buttonWindow = button.window else { return panel.frame }
         let buttonFrameInScreen = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
-        let screenFrame = (buttonWindow.screen ?? NSScreen.main)?.visibleFrame ?? NSScreen.screens.first?.visibleFrame ?? .zero
+        let screenFrame = (buttonWindow.screen ?? NSScreen.main)?.visibleFrame
+            ?? NSScreen.screens.first?.visibleFrame
+            ?? .zero
 
         let width = PopoverContentViewController.preferredWidth
         let fittingHeight = contentController.fittingHeight()
@@ -238,12 +292,7 @@ public final class FloatingPanelController {
         originX = max(originX, screenFrame.minX + margin)
 
         let originY = max(screenFrame.minY + margin, buttonFrameInScreen.minY - height - 5)
-        panel.setFrame(NSRect(x: round(originX), y: round(originY), width: width, height: height), display: true)
-        if resetScroll {
-            scrollView.contentView.scroll(to: .zero)
-            scrollView.reflectScrolledClipView(scrollView.contentView)
-        }
-        panel.invalidateShadow()
+        return NSRect(x: round(originX), y: round(originY), width: width, height: height)
     }
 
     private func installEventMonitors() {

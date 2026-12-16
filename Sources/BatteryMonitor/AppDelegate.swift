@@ -86,7 +86,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         )
         popoverContent = contentVC
-        panelController = FloatingPanelController(contentViewController: contentVC)
+        panelController = FloatingPanelController(
+            contentViewController: contentVC,
+            initialGlassIntensity: store.liquidGlassIntensity
+        )
+
+        store.onAppearanceChange = { [weak self] intensity in
+            DispatchQueue.main.async {
+                self?.panelController?.setLiquidGlassIntensity(intensity)
+                self?.dropPanelController?.setLiquidGlassIntensity(intensity)
+            }
+        }
 
         setupStatusItem()
         updateMenuBarIconIfNeeded(force: true)

@@ -5,13 +5,14 @@ import CoreGraphics
 /// Lightweight Stats-style monochrome battery trend chart drawn on-demand via CoreGraphics.
 public final class BatterySparklineView: NSView {
     private var series: [(name: String, samples: [BatterySample])] = []
+    public var drawsOwnBackground: Bool = true
 
     public override var intrinsicContentSize: NSSize {
-        NSSize(width: NSView.noIntrinsicMetric, height: 48)
+        NSSize(width: NSView.noIntrinsicMetric, height: 44)
     }
 
     public init() {
-        super.init(frame: NSRect(x: 0, y: 0, width: 256, height: 48))
+        super.init(frame: NSRect(x: 0, y: 0, width: 256, height: 44))
         translatesAutoresizingMaskIntoConstraints = false
     }
 
@@ -29,16 +30,17 @@ public final class BatterySparklineView: NSView {
         super.draw(dirtyRect)
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
 
-        let chartRect = bounds.insetBy(dx: 2, dy: 4)
+        let chartRect = drawsOwnBackground ? bounds.insetBy(dx: 2, dy: 4) : bounds.insetBy(dx: 0, dy: 2)
         guard chartRect.width > 10, chartRect.height > 10 else { return }
 
-        // Subtle container background matching Stats sparkline panels
-        let bgPath = CGPath(roundedRect: chartRect, cornerWidth: 6, cornerHeight: 6, transform: nil)
-        ctx.setFillColor(NSColor.labelColor.withAlphaComponent(0.045).cgColor)
-        ctx.addPath(bgPath)
-        ctx.fillPath()
+        if drawsOwnBackground {
+            let bgPath = CGPath(roundedRect: chartRect, cornerWidth: 6, cornerHeight: 6, transform: nil)
+            ctx.setFillColor(NSColor.labelColor.withAlphaComponent(0.045).cgColor)
+            ctx.addPath(bgPath)
+            ctx.fillPath()
+        }
 
-        let plotRect = chartRect.insetBy(dx: 8, dy: 8)
+        let plotRect = drawsOwnBackground ? chartRect.insetBy(dx: 8, dy: 8) : chartRect.insetBy(dx: 4, dy: 6)
 
         // Subtle 50% dashed reference line
         ctx.saveGState()

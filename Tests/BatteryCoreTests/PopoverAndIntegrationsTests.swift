@@ -285,4 +285,129 @@ final class PopoverAndIntegrationsTests: XCTestCase {
         panelController.close()
         XCTAssertFalse(gauges[0].isChargingPulseActiveForTesting, "Charging pulse must tear down immediately on popover close for 0% idle GPU")
     }
+
+    func testLiquidGlassSliderPersistsUpdatesLiveWithoutStoreChurnAndTogglesClassicVsNative() {
+        let suite = "test.glass.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = BatteryStore(defaults: defaults)
+        XCTAssertEqual(store.liquidGlassIntensity, 0.65, accuracy: 0.001)
+
+        var onChangeCalls = 0
+        var appearanceValues: [Double] = []
+        store.onChange = { onChangeCalls += 1 }
+        store.onAppearanceChange = { appearanceValues.append($0) }
+
+        let vc = PopoverContentViewController(
+            store: store,
+            onRefresh: {},
+            onToggleLoginItem: { _ in true },
+            loginItemStatus: { (false, nil) },
+            onQuit: {}
+        )
+        let panel = FloatingPanelController(
+            contentViewController: vc,
+            initialGlassIntensity: store.liquidGlassIntensity
+        )
+        store.onAppearanceChange = { value in
+            appearanceValues.append(value)
+            panel.setLiquidGlassIntensity(value)
+        }
+
+        panel.showForTesting()
+        vc.showSettings()
+        vc.reloadData()
+
+        let settingsLabels = collectLabels(in: vc.view).joined(separator: " | ")
+        XCTAssertTrue(settingsLabels.contains("外观"))
+        XCTAssertTrue(settingsLabels.contains("经典磨砂"))
+
+        if LiquidGlassSurfaceView.supportsNativeLiquidGlass && !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency {
+            XCTAssertTrue(panel.isUsingNativeLiquidGlassForTesting, "macOS 26+ with intensity 0.65 must activate native NSGlassEffectView")
+        }
+
+        // Slide to 0.0 -> switches cleanly to classic NSVisualEffectView with zero onChange rebuild churn
+        vc.setGlassSliderForTesting(0.0)
+        XCTAssertEqual(onChangeCalls, 0, "Dragging Liquid Glass slider must NOT emit store.onChange view-rebuild churn")
+        XCTAssertEqual(appearanceValues.last ?? -1, 0.0, accuracy: 0.001)
+        XCTAssertFalse(panel.isUsingNativeLiquidGlassForTesting, "0% intensity must switch cleanly back to classic frosted vibrancy")
+
+        // Slide to 0.90 -> smooth clear Liquid Glass & persists cleanly across store reload
+        vc.setGlassSliderForTesting(0.90)
+        XCTAssertEqual(onChangeCalls, 0)
+        if LiquidGlassSurfaceView.supportsNativeLiquidGlass && !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency {
+            XCTAssertTrue(panel.isUsingNativeLiquidGlassForTesting)
+        }
+
+        let reloaded = BatteryStore(defaults: defaults)
+        XCTAssertEqual(reloaded.liquidGlassIntensity, 0.90, accuracy: 0.001)
+
+        panel.close()
+    }
+
+    func testDashboardShowsTodayActiveUsageCardWithoutExtraPolling() {
+        let store = makeIsolatedStore()
+        var now = Date()
+        // Simulate 45 active minutes of keyboard usage today
+        store.applyPollResults([DriverPollResult(descriptor: keyboard, reading: .online(level: 70))], attachedReceiverKeys: [keyboard.receiverKey], at: now)
+        for _ in 0..<9 {
+            now = now.addingTimeInterval(300)
+            store.applyPollResults([DriverPollResult(descriptor: keyboard, reading: .online(level: 70))], attachedReceiverKeys: [keyboard.receiverKey], at: now)
+        }
+
+        let vc = PopoverContentViewController(
+            store: store,
+            onRefresh: {},
+            onToggleLoginItem: { _ in true },
+            loginItemStatus: { (false, nil) },
+            onQuit: {}
+        )
+        vc.loadView()
+        vc.reloadData()
+
+        let texts = collectLabels(in: vc.view).joined(separator: " | ")
+        XCTAssertTrue(texts.contains("今日使用"), "Dashboard must show 今日使用 section, got: \(texts)")
+        XCTAssertTrue(texts.contains("45分钟"), "Dashboard must display 45分钟 active usage duration, got: \(texts)")
+        XCTAssertTrue(texts.contains("38EE:0004"))
+    }
+
+    func testLiquidGlassRapidSliderSweepsAndPageSwitchesDeallocateWithZeroRetainCycles() {
+        weak var weakPanel: FloatingPanelController?
+        weak var weakVC: PopoverContentViewController?
+
+        autoreleasepool {
+            let store = makeIsolatedStore()
+            let vc = PopoverContentViewController(
+                store: store,
+                onRefresh: {},
+                onToggleLoginItem: { _ in true },
+                loginItemStatus: { (false, nil) },
+                onQuit: {}
+            )
+            let panel = FloatingPanelController(
+                contentViewController: vc,
+                initialGlassIntensity: store.liquidGlassIntensity
+            )
+            weakPanel = panel
+            weakVC = vc
+
+            panel.showForTesting()
+            vc.showSettings()
+            vc.reloadData()
+
+            // Rapidly sweep across classic (0.0), regular glass (0.3), clear glass (0.7, 1.0), and back
+            for value in [0.0, 0.25, 0.45, 0.70, 1.0, 0.0, 0.65, 0.0, 0.85] {
+                panel.setLiquidGlassIntensity(value)
+            }
+
+            vc.showDashboard()
+            vc.reloadData()
+            panel.close()
+        }
+
+        XCTAssertNil(weakVC, "PopoverContentViewController must deallocate cleanly after Liquid Glass sweeps")
+        XCTAssertNil(weakPanel, "FloatingPanelController (and LiquidGlassSurfaceView) must deallocate with zero retain cycles")
+    }
 }
