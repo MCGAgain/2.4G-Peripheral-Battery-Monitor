@@ -816,12 +816,27 @@ public final class PopoverContentViewController: NSViewController {
         stack.addArrangedSubview(statusLabel)
 
         if let estimate = snapshot.drainEstimate {
-            let runtimeLabel = NSTextField(labelWithString: estimate.compactCardLabel)
-            runtimeLabel.font = .monospacedDigitSystemFont(ofSize: 9.5, weight: .regular)
-            runtimeLabel.textColor = .tertiaryLabelColor
-            runtimeLabel.lineBreakMode = .byTruncatingTail
-            runtimeLabel.alignment = .center
-            stack.addArrangedSubview(runtimeLabel)
+            let runtimeStack = NSStackView()
+            runtimeStack.orientation = .vertical
+            runtimeStack.alignment = .centerX
+            runtimeStack.spacing = 1.5
+            if let continuousText = estimate.compactContinuousLabel {
+                let continuousLabel = NSTextField(labelWithString: continuousText)
+                continuousLabel.font = .monospacedDigitSystemFont(ofSize: 9.5, weight: .regular)
+                continuousLabel.textColor = .tertiaryLabelColor
+                continuousLabel.lineBreakMode = .byTruncatingTail
+                continuousLabel.alignment = .center
+                runtimeStack.addArrangedSubview(continuousLabel)
+            }
+            if let realWorldText = estimate.compactRealWorldLabel {
+                let realWorldLabel = NSTextField(labelWithString: realWorldText)
+                realWorldLabel.font = .monospacedDigitSystemFont(ofSize: 9.5, weight: .regular)
+                realWorldLabel.textColor = .tertiaryLabelColor
+                realWorldLabel.lineBreakMode = .byTruncatingTail
+                realWorldLabel.alignment = .center
+                runtimeStack.addArrangedSubview(realWorldLabel)
+            }
+            stack.addArrangedSubview(runtimeStack)
             card.toolTip = estimate.tooltipText
         } else if snapshot.state == .online && !snapshot.isCharging {
             let learningLabel = NSTextField(labelWithString: "统计耗电中")
@@ -829,7 +844,7 @@ public final class PopoverContentViewController: NSViewController {
             learningLabel.textColor = .tertiaryLabelColor
             learningLabel.alignment = .center
             stack.addArrangedSubview(learningLabel)
-            card.toolTip = "收集到首次电量下降后将自动估算剩余续航（仅统计活跃时段）"
+            card.toolTip = "收集到有效电量下降后将估算连续使用时长，跨日后自动估算实际可用天数"
         }
 
         card.addSubview(stack)

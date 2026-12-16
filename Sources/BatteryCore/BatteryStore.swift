@@ -19,9 +19,13 @@ public final class BatteryStore {
         var showInMenuBar: Bool
         var wiredReceiverKey: String? = nil
         var wiredLevel: Int? = nil
+        var preWiredLevel: Int? = nil
+        var hadWiredChargingSession: Bool = false
         var drainState: BatteryDrainState = BatteryDrainState()
 
-        var snapshot: DeviceSnapshot {
+        func snapshot(at now: Date = Date()) -> DeviceSnapshot {
+            let todaySec = drainState.activeUsageSecondsToday(at: now)
+            let yesterdaySec = drainState.activeUsageSecondsYesterday(at: now)
             if wiredReceiverKey != nil {
                 return DeviceSnapshot(
                     descriptor: descriptor,
@@ -33,7 +37,9 @@ public final class BatteryStore {
                     isCharging: true,
                     isWired: true,
                     lastKnownLevel: wiredLevel ?? level,
-                    drainEstimate: nil
+                    drainEstimate: nil,
+                    todayActiveSeconds: todaySec,
+                    yesterdayActiveSeconds: yesterdaySec
                 )
             }
             let estimate: BatteryDrainEstimate?
@@ -55,8 +61,14 @@ public final class BatteryStore {
                 isCharging: false,
                 isWired: false,
                 lastKnownLevel: level,
-                drainEstimate: estimate
+                drainEstimate: estimate,
+                todayActiveSeconds: todaySec,
+                yesterdayActiveSeconds: yesterdaySec
             )
+        }
+
+        var snapshot: DeviceSnapshot {
+            snapshot(at: lastUpdated ?? Date())
         }
     }
 
@@ -452,23 +464,33 @@ public final class BatteryStore {
             record.level = level
             record.lastUpdated = date
 
-            if desc.powerSource == .replaceableBattery {
-                if let prev = previousLevel, level - prev >= Self.batterySwapMinJump {
-                    // Fresh dry-cell battery detected: reset history, drain state, and alert state cleanly.
-                    record.history = [BatterySample(timestamp: date, level: level)]
-                    record.drainState.resetAll(anchorLevel: level, at: date)
-                    alertEvaluator.reset(deviceID: desc.id)
-                    emittedSwap = BatteryReplacedEvent(
-                        deviceID: desc.id,
-                        deviceName: desc.name,
-                        previousLevel: prev,
-                        newLevel: level
-                    )
-                } else {
-                    appendHistoryIfNeeded(&record.history, level: level, at: date)
-                    if record.wiredReceiverKey != nil {
-                        record.drainState.pauseTracking()
+            if record.wiredReceiverKey != nil {
+                record.drainState.pauseTracking()
+            } else {
+                // Confirmed USB wired charging session just ended -> if battery gained >= +1%,
+                // immediately reset drain model so UI cleanly shows "统计耗电中" until first drop.
+                if record.hadWiredChargingSession {
+                    record.hadWiredChargingSession = false
+                    let baseLevel = record.preWiredLevel ?? previousLevel
+                    record.preWiredLevel = nil
+                    if let baseLevel, level > baseLevel {
+                        record.drainState.resetAll(anchorLevel: level, at: date)
+                    }
+                }
+                if desc.powerSource == .replaceableBattery {
+                    if let prev = previousLevel, level - prev >= Self.batterySwapMinJump {
+                        // Fresh dry-cell battery detected: reset history, drain state, and alert state cleanly.
+                        record.history = [BatterySample(timestamp: date, level: level)]
+                        record.drainState.resetAll(anchorLevel: level, at: date)
+                        alertEvaluator.reset(deviceID: desc.id)
+                        emittedSwap = BatteryReplacedEvent(
+                            deviceID: desc.id,
+                            deviceName: desc.name,
+                            previousLevel: prev,
+                            newLevel: level
+                        )
                     } else {
+                        appendHistoryIfNeeded(&record.history, level: level, at: date)
                         record.drainState.recordOnline(
                             level: level,
                             at: date,
@@ -476,12 +498,8 @@ public final class BatteryStore {
                             staleTTL: drainStateTTL
                         )
                     }
-                }
-            } else {
-                appendHistoryIfNeeded(&record.history, level: level, at: date)
-                if record.wiredReceiverKey != nil {
-                    record.drainState.pauseTracking()
                 } else {
+                    appendHistoryIfNeeded(&record.history, level: level, at: date)
                     record.drainState.recordOnline(
                         level: level,
                         at: date,
@@ -551,6 +569,10 @@ public final class BatteryStore {
 
         var record = target
         let before = record.snapshot
+        if !record.hadWiredChargingSession {
+            record.preWiredLevel = record.level
+            record.hadWiredChargingSession = true
+        }
         record.wiredReceiverKey = desc.receiverKey
         record.wiredLevel = wiredLevel
         record.lastUpdated = date
@@ -563,14 +585,15 @@ public final class BatteryStore {
         return hasMeaningfulSnapshotChange(from: before, to: record.snapshot)
     }
 
-    /// Pauses active drain tracking across all devices (e.g. when macOS enters sleep or screen lock)
-    /// so system-idle spans never inflate active discharge intervals.
+    /// Pauses active drain tracking across all devices (e.g. when macOS enters sleep, screen locks,
+    /// or app terminates) and flushes accumulated active-usage seconds cleanly to UserDefaults.
     public func pauseActiveTracking() {
         lock.lock()
         for (id, var record) in records {
             record.drainState.pauseTracking()
             records[id] = record
         }
+        saveCachedDevicesLocked()
         lock.unlock()
     }
 
@@ -702,8 +725,11 @@ public final class BatteryStore {
             var history = item.history ?? []
             pruneStaleHistory(&history, now: now)
             var drainState = item.drainState ?? BatteryDrainState()
+            if drainState.hasImplausiblePersistedRate {
+                drainState = BatteryDrainState()
+            }
             drainState.pruneIfStale(now: now, ttl: drainStateTTL)
-            if drainState.emaDrainRatePerHour == nil && history.count >= 2 {
+            if (drainState.emaDrainRatePerHour == nil || drainState.emaDailyDrainPerDay == nil || drainState.usageDayKey == nil) && history.count >= 2 {
                 drainState.bootstrap(
                     from: history,
                     powerSource: item.descriptor.powerSource,

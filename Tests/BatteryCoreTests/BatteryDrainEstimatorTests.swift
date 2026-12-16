@@ -29,11 +29,9 @@ final class BatteryDrainEstimatorTests: XCTestCase {
     func testSteadyActiveDrainRefreshesOnlyOnBatteryDropAndZeroWorkOnSteadySyncs() {
         var state = BatteryDrainState()
 
-        // First online reading sets anchor at 50% (no estimate yet)
         state.recordOnline(level: 50, at: t0, powerSource: .rechargeable)
         XCTAssertNil(state.currentEstimate(isAsleep: false))
 
-        // Online syncs every 5 min (300s); after 30 min (1800s), drops 50% -> 49% => 2.0 %/hr
         for i in 1...5 {
             let changed = state.recordOnline(level: 50, at: t0.addingTimeInterval(Double(i) * 300), powerSource: .rechargeable)
             XCTAssertFalse(changed)
@@ -44,44 +42,42 @@ final class BatteryDrainEstimatorTests: XCTestCase {
         let dropChanged = state.recordOnline(level: 49, at: tDrop1, powerSource: .rechargeable)
         XCTAssertTrue(dropChanged)
 
-        guard let est1 = state.currentEstimate(isAsleep: false) else {
+        guard let est1 = state.currentEstimate(isAsleep: false),
+              let rate1 = est1.drainRatePerHour,
+              let rem1 = est1.remainingSeconds else {
             return XCTFail("Expected drain estimate immediately on first valid percentage drop")
         }
-        XCTAssertEqual(est1.drainRatePerHour, 2.0, accuracy: 0.05)
-        // 49% at 2%/hr = 24.5 hours = 88200s
-        XCTAssertEqual(est1.remainingSeconds, 49.0 / 2.0 * 3600.0, accuracy: 60.0)
+        XCTAssertEqual(rate1, 2.0, accuracy: 0.05)
+        XCTAssertEqual(rem1, 49.0 / 2.0 * 3600.0, accuracy: 60.0)
         XCTAssertFalse(est1.isPaused)
 
-        // While battery level stays unchanged at 49%, estimate is NOT recomputed on intermediate syncs
         for i in 1...10 {
             let changed = state.recordOnline(level: 49, at: tDrop1.addingTimeInterval(Double(i) * 300), powerSource: .rechargeable)
             XCTAssertFalse(changed, "Unchanged battery level must not trigger unnecessary estimate refreshes")
-            XCTAssertEqual(state.currentEstimate(isAsleep: false)?.remainingSeconds, est1.remainingSeconds)
+            XCTAssertEqual(state.currentEstimate(isAsleep: false)?.remainingSeconds, rem1)
         }
 
-        // Next real drop (49% -> 48%) refreshes remaining time cleanly
-        let tDrop2 = tDrop1.addingTimeInterval(1800 + 300 * 5) // wait: continue from i=10 (+3000s) -> +300s = 3300s
+        let tDrop2 = tDrop1.addingTimeInterval(3300)
         let drop2Changed = state.recordOnline(level: 48, at: tDrop2, powerSource: .rechargeable)
         XCTAssertTrue(drop2Changed)
-        XCTAssertNotEqual(state.currentEstimate(isAsleep: false)?.remainingSeconds, est1.remainingSeconds)
+        XCTAssertNotEqual(state.currentEstimate(isAsleep: false)?.remainingSeconds, rem1)
     }
 
     func testFirstDropProducesImmediateProvisionalEstimateAndSecondDropSharpensAccuracy() {
         var state = BatteryDrainState()
         var now = t0
 
-        // Even a single drop after 2 minutes (120s >= 60s) immediately produces a provisional estimate
         state.recordOnline(level: 63, at: now, powerSource: .rechargeable)
-        now = now.addingTimeInterval(120)
+        now = now.addingTimeInterval(180)
         state.recordOnline(level: 62, at: now, powerSource: .rechargeable)
 
-        guard let provisional = state.currentEstimate(isAsleep: false) else {
-            return XCTFail("First valid drop (>= 60s) must produce an immediate provisional estimate")
+        guard let provisional = state.currentEstimate(isAsleep: false),
+              let provRate = provisional.drainRatePerHour else {
+            return XCTFail("First valid drop must produce an immediate provisional estimate")
         }
-        XCTAssertGreaterThan(provisional.drainRatePerHour, 0)
+        XCTAssertEqual(provRate, 20.0, accuracy: 0.1)
         XCTAssertTrue(state.anchorIsExactEdge)
 
-        // Second drop is a full 1-hour (3600s) exact interval -> 1.0 %/hr; fast lock-on pulls estimate sharply down
         for _ in 0..<11 {
             now = now.addingTimeInterval(300)
             state.recordOnline(level: 62, at: now, powerSource: .rechargeable)
@@ -89,15 +85,14 @@ final class BatteryDrainEstimatorTests: XCTestCase {
         now = now.addingTimeInterval(300)
         state.recordOnline(level: 61, at: now, powerSource: .rechargeable)
 
-        let refined = state.currentEstimate(isAsleep: false)!
-        XCTAssertLessThan(refined.drainRatePerHour, provisional.drainRatePerHour * 0.4, "Second full-interval drop must rapidly sharpen provisional estimate")
+        let refinedRate = state.currentEstimate(isAsleep: false)?.drainRatePerHour ?? 999
+        XCTAssertLessThan(refinedRate, provRate * 0.4, "Second full-interval drop must rapidly sharpen provisional estimate")
     }
 
     func testDynamicAdaptationWhenKeyboardBacklightTurnsOnAndOff() {
         var state = BatteryDrainState()
         var now = t0
 
-        // Baseline: backlight OFF -> 1% every 2 hours (0.5 %/hr)
         state.recordOnline(level: 80, at: now, powerSource: .rechargeable)
         for _ in 0..<24 {
             now = now.addingTimeInterval(300)
@@ -105,43 +100,73 @@ final class BatteryDrainEstimatorTests: XCTestCase {
         }
         now = now.addingTimeInterval(300)
         state.recordOnline(level: 79, at: now, powerSource: .rechargeable)
-        let baselineRate = state.currentEstimate(isAsleep: false)!.drainRatePerHour
+        let baselineRate = state.currentEstimate(isAsleep: false)!.drainRatePerHour!
         XCTAssertLessThan(baselineRate, 0.6)
 
-        // User turns ON full RGB backlight -> drops 1% in 10 minutes (6.0 %/hr)!
+        // Backlight ON -> 6.0 %/hr
         now = now.addingTimeInterval(300)
         state.recordOnline(level: 79, at: now, powerSource: .rechargeable)
         now = now.addingTimeInterval(300)
         state.recordOnline(level: 78, at: now, powerSource: .rechargeable)
+        let rateAfter1Spike = state.currentEstimate(isAsleep: false)!.drainRatePerHour!
+        XCTAssertGreaterThan(rateAfter1Spike, 3.0)
 
-        let rateAfter1Spike = state.currentEstimate(isAsleep: false)!.drainRatePerHour
-        XCTAssertGreaterThan(rateAfter1Spike, 3.0, "Backlight ON must adapt rapidly, got \(rateAfter1Spike)")
-
-        // Second 10-minute drop brings rate near ~4.8-5.5 %/hr
         now = now.addingTimeInterval(300)
         state.recordOnline(level: 78, at: now, powerSource: .rechargeable)
         now = now.addingTimeInterval(300)
         state.recordOnline(level: 77, at: now, powerSource: .rechargeable)
-        let rateAfter2Spikes = state.currentEstimate(isAsleep: false)!.drainRatePerHour
+        let rateAfter2Spikes = state.currentEstimate(isAsleep: false)!.drainRatePerHour!
         XCTAssertGreaterThan(rateAfter2Spikes, 4.5)
 
-        // User turns backlight OFF -> stays at 77% for 2 hours, then drops to 76% (0.5 %/hr)
+        // Backlight OFF -> 0.5 %/hr
         for _ in 0..<23 {
             now = now.addingTimeInterval(300)
             state.recordOnline(level: 77, at: now, powerSource: .rechargeable)
         }
         now = now.addingTimeInterval(300)
         state.recordOnline(level: 76, at: now, powerSource: .rechargeable)
+        let rateAfterSlowDrop = state.currentEstimate(isAsleep: false)!.drainRatePerHour!
+        XCTAssertLessThan(rateAfterSlowDrop, 2.7)
+    }
 
-        let rateAfterSlowDrop = state.currentEstimate(isAsleep: false)!.drainRatePerHour
-        XCTAssertLessThan(rateAfterSlowDrop, 2.7, "Backlight OFF drop must adapt rate rapidly downward, got \(rateAfterSlowDrop)")
+    func testO1VarianceHuberGuardSuppressesIsolatedExtremeOutlierButAdaptsOnConfirmedShift() {
+        var state = BatteryDrainState()
+        var now = t0
+
+        // Establish a rock-steady 1.0 %/hr baseline over 4 drops (dropCount = 4, tiny variance)
+        state.recordOnline(level: 90, at: now, powerSource: .rechargeable)
+        for dropIdx in 1...4 {
+            for _ in 0..<11 {
+                now = now.addingTimeInterval(300)
+                state.recordOnline(level: 90 - (dropIdx - 1), at: now, powerSource: .rechargeable)
+            }
+            now = now.addingTimeInterval(300)
+            state.recordOnline(level: 90 - dropIdx, at: now, powerSource: .rechargeable)
+        }
+        let steadyRate = state.currentEstimate(isAsleep: false)!.drainRatePerHour!
+        XCTAssertEqual(steadyRate, 1.0, accuracy: 0.05)
+
+        // 1st isolated extreme spike: drops 1% in 5 minutes (12.0 %/hr, z >> 2.5!)
+        // Huber guard must heavily damp this isolated glitch so steady estimate stays near ~1.0 %/hr
+        now = now.addingTimeInterval(300)
+        state.recordOnline(level: 85, at: now, powerSource: .rechargeable)
+        let rateAfterSingleOutlier = state.currentEstimate(isAsleep: false)!.drainRatePerHour!
+        XCTAssertLessThan(rateAfterSingleOutlier, 1.3, "Isolated extreme spike must be Huber-suppressed, got \(rateAfterSingleOutlier)")
+        XCTAssertEqual(state.consecutiveOutlierCount, 1)
+
+        // 2nd consecutive extreme drop in the SAME direction (another 5-min 12.0 %/hr drop -> e.g. RGB backlight truly ON!)
+        // Must confirm regime shift and adapt rapidly!
+        now = now.addingTimeInterval(300)
+        state.recordOnline(level: 84, at: now, powerSource: .rechargeable)
+        let rateAfterConfirmedShift = state.currentEstimate(isAsleep: false)!.drainRatePerHour!
+        XCTAssertGreaterThan(rateAfterConfirmedShift, 5.0, "Two consecutive extreme drops in same direction must confirm regime shift, got \(rateAfterConfirmedShift)")
+        XCTAssertEqual(state.consecutiveOutlierCount, 0)
     }
 
     func testSleepFreezesRemainingEstimateAndExcludesSleepDurationFromActiveTime() {
         var state = BatteryDrainState()
         var now = t0
 
-        // Establish 2.0 %/hr rate (1% in 30 min)
         state.recordOnline(level: 60, at: now, powerSource: .rechargeable)
         for _ in 0..<5 {
             now = now.addingTimeInterval(300)
@@ -151,15 +176,13 @@ final class BatteryDrainEstimatorTests: XCTestCase {
         state.recordOnline(level: 59, at: now, powerSource: .rechargeable)
 
         let beforeSleep = state.currentEstimate(isAsleep: false)!
-        XCTAssertEqual(beforeSleep.drainRatePerHour, 2.0, accuracy: 0.05)
+        XCTAssertEqual(beforeSleep.drainRatePerHour!, 2.0, accuracy: 0.05)
 
-        // Device goes asleep for 12 hours: estimate stays frozen and marked paused
         state.pauseTracking()
         let duringSleep = state.currentEstimate(isAsleep: true)!
         XCTAssertTrue(duringSleep.isPaused)
-        XCTAssertEqual(duringSleep.remainingSeconds, beforeSleep.remainingSeconds, accuracy: 0.001)
+        XCTAssertEqual(duringSleep.remainingSeconds!, beforeSleep.remainingSeconds!, accuracy: 0.001)
 
-        // 12 hours later, device wakes up still at 59%, then uses 30 active minutes and drops to 58%
         now = now.addingTimeInterval(12 * 3600)
         state.recordOnline(level: 59, at: now, powerSource: .rechargeable)
         for _ in 0..<5 {
@@ -170,7 +193,7 @@ final class BatteryDrainEstimatorTests: XCTestCase {
         state.recordOnline(level: 58, at: now, powerSource: .rechargeable)
 
         let afterWakeDrop = state.currentEstimate(isAsleep: false)!
-        XCTAssertEqual(afterWakeDrop.drainRatePerHour, 2.0, accuracy: 0.05)
+        XCTAssertEqual(afterWakeDrop.drainRatePerHour!, 2.0, accuracy: 0.05)
     }
 
     func testLargeMacSleepGapWithoutExplicitPauseDoesNotPolluteActiveTime() {
@@ -179,13 +202,11 @@ final class BatteryDrainEstimatorTests: XCTestCase {
 
         state.recordOnline(level: 70, at: now, powerSource: .rechargeable)
         now = now.addingTimeInterval(300)
-        state.recordOnline(level: 70, at: now, powerSource: .rechargeable) // 5m active
+        state.recordOnline(level: 70, at: now, powerSource: .rechargeable)
 
-        // Suddenly 8 hours jump (Mac slept overnight without poll)
         now = now.addingTimeInterval(8 * 3600)
-        state.recordOnline(level: 70, at: now, powerSource: .rechargeable) // gap > 900s ignored!
+        state.recordOnline(level: 70, at: now, powerSource: .rechargeable)
 
-        // 25 more active minutes -> total active = 30 min -> drop to 69% => 2.0 %/hr
         for _ in 0..<4 {
             now = now.addingTimeInterval(300)
             state.recordOnline(level: 70, at: now, powerSource: .rechargeable)
@@ -193,58 +214,200 @@ final class BatteryDrainEstimatorTests: XCTestCase {
         now = now.addingTimeInterval(300)
         state.recordOnline(level: 69, at: now, powerSource: .rechargeable)
 
-        XCTAssertEqual(state.currentEstimate(isAsleep: false)!.drainRatePerHour, 2.0, accuracy: 0.05)
+        XCTAssertEqual(state.currentEstimate(isAsleep: false)!.drainRatePerHour!, 2.0, accuracy: 0.05)
     }
 
-    func testSmallBounceIgnoredWhileRiseOfThreePercentOrMoreResetsDrainCalculation() {
+    /// Plan B regression test:
+    /// 1. Akko Air 01 resting +3% bounce (58% -> 61% idle 15.5m -> 58% in 31s) is silently discarded.
+    /// 2. Genuine wireless charge (+3%..+14%) sustained for >= 10 min active load confirms & resets to nil ("统计耗电中").
+    /// 3. If no drop occurs after reset, estimate remains nil (never fabricated without a battery drop!).
+    /// 4. Immediate reset on >= +15% jump; impossible >25%/h snap-back rejected.
+    func testPlanBDelayedChargeConfirmationRejectsRestingBounceAndConfirmsSustainedActiveCharge() {
         var state = BatteryDrainState()
         var now = t0
 
-        // Establish ~1.0 %/hr on device
-        state.recordOnline(level: 88, at: now, powerSource: .rechargeable)
+        // Establish 1.0 %/hr at 58%
+        state.recordOnline(level: 59, at: now, powerSource: .rechargeable)
         for _ in 0..<11 {
             now = now.addingTimeInterval(300)
-            state.recordOnline(level: 88, at: now, powerSource: .rechargeable)
+            state.recordOnline(level: 59, at: now, powerSource: .rechargeable)
         }
         now = now.addingTimeInterval(300)
-        state.recordOnline(level: 87, at: now, powerSource: .rechargeable)
-        let learnedRate = state.currentEstimate(isAsleep: false)!.drainRatePerHour
+        state.recordOnline(level: 58, at: now, powerSource: .rechargeable)
+        let learnedRate = state.currentEstimate(isAsleep: false)!.drainRatePerHour!
         XCTAssertEqual(learnedRate, 1.0, accuracy: 0.05)
 
-        // Small +1%..+2% bounce (87 -> 88 -> 89): ignored without wiping drain model
-        now = now.addingTimeInterval(300)
-        state.recordOnline(level: 88, at: now, powerSource: .rechargeable)
-        XCTAssertEqual(state.currentEstimate(isAsleep: false)!.drainRatePerHour, learnedRate, accuracy: 0.01)
-        XCTAssertEqual(state.anchorLevel, 87)
+        // 1. Real-world Akko resting bounce: 58% -> 61% (+3%), sits idle 15.5m (gap > 900s), snaps back in 31s!
+        now = now.addingTimeInterval(168)
+        state.recordOnline(level: 61, at: now, powerSource: .rechargeable)
+        XCTAssertEqual(state.pendingChargeLevel, 61)
+        XCTAssertEqual(state.currentEstimate(isAsleep: false)!.drainRatePerHour!, learnedRate, accuracy: 0.01)
 
-        now = now.addingTimeInterval(300)
-        state.recordOnline(level: 89, at: now, powerSource: .rechargeable)
-        XCTAssertEqual(state.currentEstimate(isAsleep: false)!.drainRatePerHour, learnedRate, accuracy: 0.01)
-        XCTAssertEqual(state.anchorLevel, 87)
+        now = now.addingTimeInterval(930) // > 900s idle gap -> 0 active confirmation time added!
+        state.recordOnline(level: 61, at: now, powerSource: .rechargeable)
+        XCTAssertEqual(state.pendingChargeActiveSeconds, 0)
+        XCTAssertEqual(state.currentEstimate(isAsleep: false)!.drainRatePerHour!, learnedRate, accuracy: 0.01)
 
-        // Significant rise >= +3% (87 -> 90): detected as charged -> clears old drain data and starts fresh!
+        now = now.addingTimeInterval(31) // snaps back to 58% under load!
+        state.recordOnline(level: 58, at: now, powerSource: .rechargeable)
+        XCTAssertNil(state.pendingChargeLevel, "Collapsing back to anchor must clear pending charge as resting bounce")
+        XCTAssertEqual(state.anchorLevel, 58)
+        XCTAssertEqual(state.currentEstimate(isAsleep: false)!.drainRatePerHour!, learnedRate, accuracy: 0.01)
+
+        // 2. Genuine wall-charger +4% top-up (58% -> 62%) sustained across 10 full minutes of active use
         now = now.addingTimeInterval(300)
-        state.recordOnline(level: 90, at: now, powerSource: .rechargeable)
-        XCTAssertNil(state.currentEstimate(isAsleep: false), "Battery rise >= +3% must clear old drain data and restart fresh")
+        state.recordOnline(level: 62, at: now, powerSource: .rechargeable)
+        XCTAssertEqual(state.pendingChargeLevel, 62)
+
+        // After 5 active minutes -> still pending confirmation
+        now = now.addingTimeInterval(300)
+        state.recordOnline(level: 62, at: now, powerSource: .rechargeable)
+        XCTAssertNotNil(state.currentEstimate(isAsleep: false))
+
+        // After 10 active minutes (total 600s) -> confirmed real charge -> resets to nil ("统计耗电中")!
+        now = now.addingTimeInterval(300)
+        let confirmedChanged = state.recordOnline(level: 62, at: now, powerSource: .rechargeable)
+        XCTAssertTrue(confirmedChanged)
+        XCTAssertNil(state.currentEstimate(isAsleep: false), "Confirmed charge must reset drain models to learning state")
+        XCTAssertEqual(state.anchorLevel, 62)
+
+        // 3. Another 15 minutes pass with NO battery drop -> MUST remain nil (never invent estimate without drop!)
+        for _ in 0..<3 {
+            now = now.addingTimeInterval(300)
+            state.recordOnline(level: 62, at: now, powerSource: .rechargeable)
+        }
+        XCTAssertNil(state.currentEstimate(isAsleep: false))
+
+        // 4. Immediate >= +15% charge jump resets cleanly, and a physically impossible -3% snap-back
+        //    in 120s (90%/h > 25%/h) right after reset is rejected instead of creating a fake estimate!
+        now = now.addingTimeInterval(300)
+        state.recordOnline(level: 80, at: now, powerSource: .rechargeable) // +18% immediate reset -> acc = 0
         XCTAssertNil(state.emaDrainRatePerHour)
-        XCTAssertEqual(state.anchorLevel, 90)
-        XCTAssertEqual(state.dropCount, 0)
+        now = now.addingTimeInterval(120)
+        state.recordOnline(level: 77, at: now, powerSource: .rechargeable) // -3% in 120s = 90%/h!
+        XCTAssertNil(state.emaDrainRatePerHour, "Implausible 90%/h snap-back must be rejected")
+        XCTAssertEqual(state.anchorLevel, 77)
+    }
 
-        // Same >= +3% reset also applies to replaceable-battery devices
-        var dryCell = BatteryDrainState()
-        dryCell.recordOnline(level: 50, at: now, powerSource: .replaceableBattery)
+    func testConfirmedUSBWiredChargingResetsOnUnplugWhenBatteryIncreased() {
+        let suite = "test.drain.usbcharge.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = BatteryStore(defaults: defaults)
+        var now = t0
+
+        // Establish 2.0 %/hr at 59%
+        store.applyPollResults([DriverPollResult(descriptor: keyboard, reading: .online(level: 60))], attachedReceiverKeys: [keyboard.receiverKey], at: now)
         for _ in 0..<5 {
             now = now.addingTimeInterval(300)
-            dryCell.recordOnline(level: 50, at: now, powerSource: .replaceableBattery)
+            store.applyPollResults([DriverPollResult(descriptor: keyboard, reading: .online(level: 60))], attachedReceiverKeys: [keyboard.receiverKey], at: now)
         }
         now = now.addingTimeInterval(300)
-        dryCell.recordOnline(level: 49, at: now, powerSource: .replaceableBattery)
-        XCTAssertNotNil(dryCell.currentEstimate(isAsleep: false))
+        store.applyPollResults([DriverPollResult(descriptor: keyboard, reading: .online(level: 59))], attachedReceiverKeys: [keyboard.receiverKey], at: now)
+        XCTAssertNotNil(store.snapshot(for: keyboard.id)?.drainEstimate)
 
+        // Plug in USB wired to Mac and charge up to 62% (+3%)
         now = now.addingTimeInterval(300)
-        dryCell.recordOnline(level: 53, at: now, powerSource: .replaceableBattery) // +4% >= +3%
-        XCTAssertNil(dryCell.currentEstimate(isAsleep: false))
-        XCTAssertEqual(dryCell.anchorLevel, 53)
+        store.applyPollResults(
+            [
+                DriverPollResult(descriptor: keyboard, reading: .asleep),
+                DriverPollResult(descriptor: wiredKeyboard, reading: .wiredCharging(level: 62)),
+            ],
+            attachedReceiverKeys: [keyboard.receiverKey, wiredKeyboard.receiverKey],
+            at: now
+        )
+        XCTAssertTrue(store.snapshot(for: keyboard.id)?.isCharging == true)
+        XCTAssertNil(store.snapshot(for: keyboard.id)?.drainEstimate)
+
+        // Unplug USB cable and return to 2.4G wireless at 62% -> immediately resets to learning ("统计耗电中")!
+        store.markReceiverDisconnected(vendorID: wiredKeyboard.vendorID, productID: wiredKeyboard.productID)
+        now = now.addingTimeInterval(60)
+        store.applyPollResults([DriverPollResult(descriptor: keyboard, reading: .online(level: 62))], attachedReceiverKeys: [keyboard.receiverKey], at: now)
+        XCTAssertNil(store.snapshot(for: keyboard.id)?.drainEstimate, "Post-USB-charge unplug with higher % must reset immediately to learning state")
+
+        // Stays in learning state if 15 min pass without a battery drop
+        for _ in 0..<3 {
+            now = now.addingTimeInterval(300)
+            store.applyPollResults([DriverPollResult(descriptor: keyboard, reading: .online(level: 62))], attachedReceiverKeys: [keyboard.receiverKey], at: now)
+        }
+        XCTAssertNil(store.snapshot(for: keyboard.id)?.drainEstimate)
+    }
+
+    func testZeroOverheadDailyActiveUsageTracksTodayYesterdayAndRollsOverAcrossDays() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 8 * 3600)!
+        let day1Morning = cal.date(from: DateComponents(year: 2026, month: 12, day: 15, hour: 9, minute: 0))!
+
+        var state = BatteryDrainState()
+        // 30 minutes active on Day 1 (6 intervals of 5 min)
+        state.recordOnline(level: 80, at: day1Morning, powerSource: .rechargeable, calendar: cal)
+        for i in 1...6 {
+            state.recordOnline(
+                level: 80,
+                at: day1Morning.addingTimeInterval(Double(i) * 300),
+                powerSource: .rechargeable,
+                calendar: cal
+            )
+        }
+        XCTAssertEqual(state.activeUsageSecondsToday(at: day1Morning.addingTimeInterval(1800), calendar: cal), 1800, accuracy: 0.1)
+        XCTAssertEqual(DeviceUsageFormatter.formatDuration(1800), "30分钟")
+        XCTAssertEqual(DeviceUsageFormatter.formatDuration(9480), "2小时38分")
+
+        // Large overnight sleep gap (> 900s) -> Day 2 morning: Day 1 moves to yesterday, Day 2 starts at 0!
+        let day2Morning = cal.date(from: DateComponents(year: 2026, month: 12, day: 16, hour: 9, minute: 0))!
+        state.recordOnline(level: 80, at: day2Morning, powerSource: .rechargeable, calendar: cal)
+        XCTAssertEqual(state.activeUsageSecondsToday(at: day2Morning, calendar: cal), 0, accuracy: 0.1)
+        XCTAssertEqual(state.activeUsageSecondsYesterday(at: day2Morning, calendar: cal), 1800, accuracy: 0.1)
+
+        // 15 more active minutes on Day 2
+        state.recordOnline(level: 80, at: day2Morning.addingTimeInterval(300), powerSource: .rechargeable, calendar: cal)
+        state.recordOnline(level: 80, at: day2Morning.addingTimeInterval(600), powerSource: .rechargeable, calendar: cal)
+        state.recordOnline(level: 80, at: day2Morning.addingTimeInterval(900), powerSource: .rechargeable, calendar: cal)
+        XCTAssertEqual(state.activeUsageSecondsToday(at: day2Morning.addingTimeInterval(900), calendar: cal), 900, accuracy: 0.1)
+        XCTAssertEqual(state.activeUsageSecondsYesterday(at: day2Morning.addingTimeInterval(900), calendar: cal), 1800, accuracy: 0.1)
+
+        // Resetting drain models after charging must NOT wipe today's usage total!
+        state.resetAll(anchorLevel: 100, at: day2Morning.addingTimeInterval(1200))
+        XCTAssertEqual(state.activeUsageSecondsToday(at: day2Morning.addingTimeInterval(1200), calendar: cal), 900, accuracy: 0.1)
+    }
+
+    func testDailyRealWorldRuntimeTracksFullDayRolloverAndSlowMultiDayMouse() {
+        var kb = BatteryDrainState()
+        kb.recordOnline(level: 61, at: t0, powerSource: .rechargeable)
+        kb.recordOnline(level: 58, at: t0.addingTimeInterval(14 * 3600), powerSource: .rechargeable)
+        XCTAssertNil(kb.emaDailyDrainPerDay, "Half-day (< 20h) must not prematurely extrapolate daily drain")
+
+        let t21h = t0.addingTimeInterval(20.8 * 3600)
+        let settled = kb.recordOnline(level: 58, at: t21h, powerSource: .rechargeable)
+        XCTAssertTrue(settled)
+        guard let est = kb.currentEstimate(isAsleep: false),
+              let dailyRate = est.dailyDrainRatePerDay,
+              let realDays = est.realWorldRemainingDays else {
+            return XCTFail("Expected daily real-world runtime after >= 20h with net battery drop")
+        }
+        XCTAssertEqual(dailyRate, 3.0 / (20.8 / 24.0), accuracy: 0.05)
+        XCTAssertEqual(realDays, 58.0 / dailyRate, accuracy: 0.2)
+        XCTAssertEqual(est.formattedRealWorldDays, "约 17天")
+
+        let tNextDay = t21h.addingTimeInterval(24 * 3600)
+        kb.recordOnline(level: 54, at: tNextDay, powerSource: .rechargeable)
+        let estDay2 = kb.currentEstimate(isAsleep: false)!
+        XCTAssertGreaterThan(estDay2.dailyDrainRatePerDay!, dailyRate)
+        XCTAssertLessThan(estDay2.realWorldRemainingDays!, realDays)
+
+        // Slow dry-cell mouse: 0% drop for 2 full days, -1% on Day 3 -> 0.33%/day -> > 99 days
+        var mouse = BatteryDrainState()
+        mouse.recordOnline(level: 88, at: t0, powerSource: .replaceableBattery)
+        mouse.recordOnline(level: 88, at: t0.addingTimeInterval(24 * 3600), powerSource: .replaceableBattery)
+        mouse.recordOnline(level: 88, at: t0.addingTimeInterval(48 * 3600), powerSource: .replaceableBattery)
+        XCTAssertNil(mouse.emaDailyDrainPerDay)
+
+        mouse.recordOnline(level: 87, at: t0.addingTimeInterval(72 * 3600), powerSource: .replaceableBattery)
+        let mouseEst = mouse.currentEstimate(isAsleep: false)!
+        XCTAssertEqual(mouseEst.dailyDrainRatePerDay!, 1.0 / 3.0, accuracy: 0.01)
+        XCTAssertEqual(mouseEst.formattedRealWorldDays, "> 99天")
     }
 
     func testStaleDrainStateExpiresAfterSevenDaysTTL() {
@@ -263,23 +426,48 @@ final class BatteryDrainEstimatorTests: XCTestCase {
         state.pruneIfStale(now: eightDaysLater)
         XCTAssertNil(state.currentEstimate(isAsleep: false))
         XCTAssertNil(state.emaDrainRatePerHour)
+        XCTAssertNil(state.emaDailyDrainPerDay)
     }
 
-    func testEstimateChineseFormattingCoversFastKeyboardAndSlowMouseAndPausedStates() {
-        let fastKB = BatteryDrainEstimate(drainRatePerHour: 4.5, remainingSeconds: 14 * 3600, isPaused: false)
-        XCTAssertEqual(fastKB.compactCardLabel, "约 14小时 · 4.5%/时")
+    func testEstimateChineseFormattingUsesContinuousUsageAndRealStandbyWording() {
+        let dual = BatteryDrainEstimate(
+            drainRatePerHour: 4.5,
+            remainingSeconds: 14 * 3600,
+            isPaused: false,
+            dailyDrainRatePerDay: 3.4,
+            realWorldRemainingDays: 17.1
+        )
+        XCTAssertEqual(dual.compactContinuousLabel, "连续使用 约 14小时")
+        XCTAssertEqual(dual.compactRealWorldLabel, "实际待机 约 17天")
+        XCTAssertTrue(dual.tooltipText.contains("连续使用时长"))
+        XCTAssertTrue(dual.tooltipText.contains("实际待机时长"))
+        XCTAssertTrue(dual.tooltipText.contains("4.5%/时"))
+        XCTAssertTrue(dual.tooltipText.contains("3.4%/天"))
 
         let shortKB = BatteryDrainEstimate(drainRatePerHour: 8.0, remainingSeconds: 2 * 3600 + 30 * 60, isPaused: false)
-        XCTAssertEqual(shortKB.compactCardLabel, "约 2小时30分 · 8.0%/时")
+        XCTAssertEqual(shortKB.compactContinuousLabel, "连续使用 约 2小时30分")
+        XCTAssertNil(shortKB.compactRealWorldLabel)
 
-        let slowMouse = BatteryDrainEstimate(drainRatePerHour: 0.1, remainingSeconds: 36 * 86_400, isPaused: false)
-        XCTAssertEqual(slowMouse.compactCardLabel, "约 36天 · 2.4%/天")
+        let paused = BatteryDrainEstimate(
+            drainRatePerHour: 4.5,
+            remainingSeconds: 14 * 3600,
+            isPaused: true,
+            dailyDrainRatePerDay: 3.4,
+            realWorldRemainingDays: 17.1
+        )
+        XCTAssertEqual(paused.compactContinuousLabel, "连续使用 约 14小时")
+        XCTAssertEqual(paused.compactRealWorldLabel, "实际待机 约 17天")
+        XCTAssertTrue(paused.tooltipText.contains("休眠中"))
 
-        let paused = BatteryDrainEstimate(drainRatePerHour: 4.5, remainingSeconds: 14 * 3600, isPaused: true)
-        XCTAssertEqual(paused.compactCardLabel, "约 14小时")
-
-        let huge = BatteryDrainEstimate(drainRatePerHour: 0.02, remainingSeconds: 150 * 86_400, isPaused: false)
+        let huge = BatteryDrainEstimate(
+            drainRatePerHour: 0.02,
+            remainingSeconds: 150 * 86_400,
+            isPaused: false,
+            dailyDrainRatePerDay: 0.3,
+            realWorldRemainingDays: 260.0
+        )
         XCTAssertEqual(huge.formattedRemainingTime, "> 99天")
+        XCTAssertEqual(huge.formattedRealWorldDays, "> 99天")
     }
 
     func testO1ConstantTimePerformanceFor10000Updates() {
@@ -295,7 +483,70 @@ final class BatteryDrainEstimatorTests: XCTestCase {
         XCTAssertLessThan(elapsed, 0.25, "10,000 O(1) updates should complete in milliseconds, took \(elapsed)s")
     }
 
-    // MARK: - BatteryStore Integration, Bootstrapping, Persistence & Zero Churn
+    // MARK: - BatteryStore Self-Healing, Bootstrapping, Persistence & Zero Churn
+
+    func testStoreSelfHealsPoisoned60PercentPerHourPersistedStateAndBootstrapsBothHorizons() throws {
+        let suite = "test.drain.selfheal.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        struct SeedPersistedDevice: Codable {
+            let descriptor: DeviceDescriptor
+            let lastLevel: Int?
+            let lastUpdated: Date?
+            let showInMenuBar: Bool
+            let history: [BatterySample]
+            let drainState: BatteryDrainState
+        }
+
+        let poisonedState = BatteryDrainState(
+            anchorLevel: 58,
+            anchorIsExactEdge: true,
+            accumulatedActiveSeconds: 700,
+            emaDrainRatePerHour: 60.0,
+            dropCount: 1,
+            cachedRemainingSeconds: 3480,
+            lastEstimateUpdatedAt: t0.addingTimeInterval(18 * 3600)
+        )
+        let seedHistory = [
+            BatterySample(timestamp: t0, level: 61),
+            BatterySample(timestamp: t0.addingTimeInterval(600), level: 61),
+            BatterySample(timestamp: t0.addingTimeInterval(1200), level: 60),
+            BatterySample(timestamp: t0.addingTimeInterval(1800), level: 60),
+            BatterySample(timestamp: t0.addingTimeInterval(2400), level: 60),
+            BatterySample(timestamp: t0.addingTimeInterval(3000), level: 59),
+            BatterySample(timestamp: t0.addingTimeInterval(3600), level: 59),
+            BatterySample(timestamp: t0.addingTimeInterval(4200), level: 58),
+            BatterySample(timestamp: t0.addingTimeInterval(17 * 3600), level: 58),
+            BatterySample(timestamp: t0.addingTimeInterval(17 * 3600 + 168), level: 61),
+            BatterySample(timestamp: t0.addingTimeInterval(17 * 3600 + 1100), level: 61),
+            BatterySample(timestamp: t0.addingTimeInterval(17 * 3600 + 1131), level: 58),
+            BatterySample(timestamp: t0.addingTimeInterval(21 * 3600), level: 58),
+        ]
+
+        let payload = try JSONEncoder().encode([
+            SeedPersistedDevice(
+                descriptor: keyboard,
+                lastLevel: 58,
+                lastUpdated: t0.addingTimeInterval(21 * 3600),
+                showInMenuBar: true,
+                history: seedHistory,
+                drainState: poisonedState
+            )
+        ])
+        defaults.set(payload, forKey: "batterymonitor.cachedDevices")
+
+        let store = BatteryStore(defaults: defaults, now: t0.addingTimeInterval(21 * 3600 + 60))
+        guard let est = store.snapshot(for: keyboard.id)?.drainEstimate else {
+            return XCTFail("Expected self-healed dual-horizon estimate after cold load")
+        }
+        XCTAssertNotNil(est.drainRatePerHour)
+        XCTAssertLessThan(est.drainRatePerHour!, 10.0)
+        XCTAssertGreaterThan(est.remainingSeconds!, 5 * 3600)
+        XCTAssertNotNil(est.dailyDrainRatePerDay)
+        XCTAssertEqual(est.formattedRealWorldDays, "约 17天")
+    }
 
     func testStoreBootstrapsDrainEstimateFromExistingPersistedHistoryOnColdLoad() throws {
         let suite = "test.drain.bootstrap.\(UUID().uuidString)"
@@ -311,7 +562,6 @@ final class BatteryDrainEstimatorTests: XCTestCase {
             let history: [BatterySample]
         }
 
-        // Persisted history has a 30-min 1% drop (64% -> 63%) but no drainState yet
         let seedHistory = [
             BatterySample(timestamp: t0, level: 64),
             BatterySample(timestamp: t0.addingTimeInterval(600), level: 64),
@@ -331,8 +581,8 @@ final class BatteryDrainEstimatorTests: XCTestCase {
 
         let store = BatteryStore(defaults: defaults, now: t0.addingTimeInterval(1900))
         let est = store.snapshot(for: keyboard.id)?.drainEstimate
-        XCTAssertNotNil(est, "Cold load should bootstrap drain estimate immediately when persisted history already contains a drop")
-        XCTAssertEqual(est!.drainRatePerHour, 2.0, accuracy: 0.05)
+        XCTAssertNotNil(est)
+        XCTAssertEqual(est!.drainRatePerHour!, 2.0, accuracy: 0.05)
         XCTAssertTrue(est!.isPaused)
     }
 
@@ -345,43 +595,27 @@ final class BatteryDrainEstimatorTests: XCTestCase {
         let store = BatteryStore(defaults: defaults)
         var now = t0
 
-        store.applyPollResults(
-            [DriverPollResult(descriptor: keyboard, reading: .online(level: 60))],
-            attachedReceiverKeys: [keyboard.receiverKey],
-            at: now
-        )
+        store.applyPollResults([DriverPollResult(descriptor: keyboard, reading: .online(level: 60))], attachedReceiverKeys: [keyboard.receiverKey], at: now)
         XCTAssertNil(store.snapshot(for: keyboard.id)?.drainEstimate)
 
         for _ in 0..<5 {
             now = now.addingTimeInterval(300)
-            store.applyPollResults(
-                [DriverPollResult(descriptor: keyboard, reading: .online(level: 60))],
-                attachedReceiverKeys: [keyboard.receiverKey],
-                at: now
-            )
+            store.applyPollResults([DriverPollResult(descriptor: keyboard, reading: .online(level: 60))], attachedReceiverKeys: [keyboard.receiverKey], at: now)
         }
         now = now.addingTimeInterval(300)
-        store.applyPollResults(
-            [DriverPollResult(descriptor: keyboard, reading: .online(level: 59))],
-            attachedReceiverKeys: [keyboard.receiverKey],
-            at: now
-        )
+        store.applyPollResults([DriverPollResult(descriptor: keyboard, reading: .online(level: 59))], attachedReceiverKeys: [keyboard.receiverKey], at: now)
 
         let onlineEst = store.snapshot(for: keyboard.id)?.drainEstimate
         XCTAssertNotNil(onlineEst)
-        XCTAssertEqual(onlineEst!.drainRatePerHour, 2.0, accuracy: 0.05)
+        XCTAssertEqual(onlineEst!.drainRatePerHour!, 2.0, accuracy: 0.05)
         XCTAssertFalse(onlineEst!.isPaused)
 
         now = now.addingTimeInterval(300)
-        store.applyPollResults(
-            [DriverPollResult(descriptor: keyboard, reading: .asleep)],
-            attachedReceiverKeys: [keyboard.receiverKey],
-            at: now
-        )
+        store.applyPollResults([DriverPollResult(descriptor: keyboard, reading: .asleep)], attachedReceiverKeys: [keyboard.receiverKey], at: now)
         let asleepEst = store.snapshot(for: keyboard.id)?.drainEstimate
         XCTAssertNotNil(asleepEst)
         XCTAssertTrue(asleepEst!.isPaused)
-        XCTAssertEqual(asleepEst!.remainingSeconds, onlineEst!.remainingSeconds, accuracy: 0.01)
+        XCTAssertEqual(asleepEst!.remainingSeconds!, onlineEst!.remainingSeconds!, accuracy: 0.01)
 
         store.pauseActiveTracking()
         XCTAssertEqual(store.snapshot(for: keyboard.id)?.drainEstimate?.remainingSeconds, onlineEst!.remainingSeconds)
@@ -414,33 +648,17 @@ final class BatteryDrainEstimatorTests: XCTestCase {
         let store = BatteryStore(defaults: defaults)
         var now = t0
 
-        store.applyPollResults(
-            [DriverPollResult(descriptor: keyboard, reading: .online(level: 80))],
-            attachedReceiverKeys: [keyboard.receiverKey],
-            at: now
-        )
+        store.applyPollResults([DriverPollResult(descriptor: keyboard, reading: .online(level: 80))], attachedReceiverKeys: [keyboard.receiverKey], at: now)
         for _ in 0..<5 {
             now = now.addingTimeInterval(300)
-            store.applyPollResults(
-                [DriverPollResult(descriptor: keyboard, reading: .online(level: 80))],
-                attachedReceiverKeys: [keyboard.receiverKey],
-                at: now
-            )
+            store.applyPollResults([DriverPollResult(descriptor: keyboard, reading: .online(level: 80))], attachedReceiverKeys: [keyboard.receiverKey], at: now)
         }
         now = now.addingTimeInterval(300)
-        store.applyPollResults(
-            [DriverPollResult(descriptor: keyboard, reading: .online(level: 79))],
-            attachedReceiverKeys: [keyboard.receiverKey],
-            at: now
-        )
+        store.applyPollResults([DriverPollResult(descriptor: keyboard, reading: .online(level: 79))], attachedReceiverKeys: [keyboard.receiverKey], at: now)
         XCTAssertEqual(store.snapshot(for: keyboard.id)?.history.count, 7)
 
         let after25h = now.addingTimeInterval(25 * 3600)
-        store.applyPollResults(
-            [DriverPollResult(descriptor: keyboard, reading: .online(level: 78))],
-            attachedReceiverKeys: [keyboard.receiverKey],
-            at: after25h
-        )
+        store.applyPollResults([DriverPollResult(descriptor: keyboard, reading: .online(level: 78))], attachedReceiverKeys: [keyboard.receiverKey], at: after25h)
         let prunedHistory = store.snapshot(for: keyboard.id)?.history ?? []
         XCTAssertEqual(prunedHistory.count, 1)
         XCTAssertEqual(prunedHistory.first?.level, 78)
@@ -486,7 +704,6 @@ final class BatteryDrainEstimatorTests: XCTestCase {
         let store = BatteryStore(defaults: defaults)
         var now = t0
 
-        // Establish rate (60% -> 59% in 30m)
         store.applyDeviceUpdates([DriverPollResult(descriptor: keyboard, reading: .online(level: 60))], at: now)
         for _ in 0..<59 {
             now = now.addingTimeInterval(30)
@@ -496,22 +713,21 @@ final class BatteryDrainEstimatorTests: XCTestCase {
         store.applyDeviceUpdates([DriverPollResult(descriptor: keyboard, reading: .online(level: 59))], at: now)
         XCTAssertNotNil(store.snapshot(for: keyboard.id)?.drainEstimate)
 
-        // 9 consecutive 30s polls at 59% (4.5m < 5m history sampleMinInterval) -> 0 store.onChange emissions
         var onChangeCount = 0
         store.onChange = { onChangeCount += 1 }
         for _ in 0..<9 {
             now = now.addingTimeInterval(30)
             store.applyDeviceUpdates([DriverPollResult(descriptor: keyboard, reading: .online(level: 59))], at: now)
         }
-        XCTAssertEqual(onChangeCount, 0, "Unchanged 30s polls must trigger zero store/UI churn")
+        XCTAssertEqual(onChangeCount, 0, "Unchanged 30s polls must trigger zero store/UI churn even while accumulating todayActiveSeconds")
+        XCTAssertGreaterThan(store.snapshot(for: keyboard.id)?.todayActiveSeconds ?? 0, 1800)
 
-        // When battery actually drops 59% -> 58%, store refreshes immediately once
         now = now.addingTimeInterval(30)
         store.applyDeviceUpdates([DriverPollResult(descriptor: keyboard, reading: .online(level: 58))], at: now)
         XCTAssertEqual(onChangeCount, 1)
     }
 
-    // MARK: - Dashboard Runtime UI Display
+    // MARK: - Dashboard Dual-Horizon Runtime UI Display
 
     private func collectLabels(in view: NSView) -> [String] {
         guard !view.isHidden else { return [] }
@@ -525,7 +741,7 @@ final class BatteryDrainEstimatorTests: XCTestCase {
         return texts
     }
 
-    func testDashboardDisplaysLearningOnlineEstimateAndFrozenSleepEstimate() {
+    func testDashboardDisplaysLearningContinuousUsageAndRealStandbyRuntimes() {
         let suite = "test.drain.ui.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defaults.removePersistentDomain(forName: suite)
@@ -534,11 +750,7 @@ final class BatteryDrainEstimatorTests: XCTestCase {
         let store = BatteryStore(defaults: defaults)
         var now = t0
 
-        store.applyPollResults(
-            [DriverPollResult(descriptor: keyboard, reading: .online(level: 50))],
-            attachedReceiverKeys: [keyboard.receiverKey],
-            at: now
-        )
+        store.applyPollResults([DriverPollResult(descriptor: keyboard, reading: .online(level: 50))], attachedReceiverKeys: [keyboard.receiverKey], at: now)
 
         let vc = PopoverContentViewController(
             store: store,
@@ -555,34 +767,30 @@ final class BatteryDrainEstimatorTests: XCTestCase {
 
         for _ in 0..<5 {
             now = now.addingTimeInterval(300)
-            store.applyPollResults(
-                [DriverPollResult(descriptor: keyboard, reading: .online(level: 50))],
-                attachedReceiverKeys: [keyboard.receiverKey],
-                at: now
-            )
+            store.applyPollResults([DriverPollResult(descriptor: keyboard, reading: .online(level: 50))], attachedReceiverKeys: [keyboard.receiverKey], at: now)
         }
         now = now.addingTimeInterval(300)
-        store.applyPollResults(
-            [DriverPollResult(descriptor: keyboard, reading: .online(level: 49))],
-            attachedReceiverKeys: [keyboard.receiverKey],
-            at: now
-        )
+        store.applyPollResults([DriverPollResult(descriptor: keyboard, reading: .online(level: 49))], attachedReceiverKeys: [keyboard.receiverKey], at: now)
         vc.reloadData()
 
-        let onlineText = collectLabels(in: vc.view).joined(separator: " | ")
-        XCTAssertTrue(onlineText.contains("2.0%/时"))
-        XCTAssertTrue(onlineText.contains("约 1天"))
+        let continuousOnlyText = collectLabels(in: vc.view).joined(separator: " | ")
+        XCTAssertTrue(continuousOnlyText.contains("连续使用 约 1天"))
+        XCTAssertFalse(continuousOnlyText.contains("实际待机 "))
+
+        now = t0.addingTimeInterval(24.5 * 3600)
+        store.applyPollResults([DriverPollResult(descriptor: keyboard, reading: .online(level: 47))], attachedReceiverKeys: [keyboard.receiverKey], at: now)
+        vc.reloadData()
+
+        let dualText = collectLabels(in: vc.view).joined(separator: " | ")
+        XCTAssertTrue(dualText.contains("连续使用 "), "Expected continuous usage line, got: \(dualText)")
+        XCTAssertTrue(dualText.contains("实际待机 约 "), "Expected real-world standby line, got: \(dualText)")
 
         now = now.addingTimeInterval(300)
-        store.applyPollResults(
-            [DriverPollResult(descriptor: keyboard, reading: .asleep)],
-            attachedReceiverKeys: [keyboard.receiverKey],
-            at: now
-        )
+        store.applyPollResults([DriverPollResult(descriptor: keyboard, reading: .asleep)], attachedReceiverKeys: [keyboard.receiverKey], at: now)
         vc.reloadData()
 
         let asleepText = collectLabels(in: vc.view).joined(separator: " | ")
-        XCTAssertTrue(asleepText.contains("约 1天"))
-        XCTAssertFalse(asleepText.contains("2.0%/时"))
+        XCTAssertTrue(asleepText.contains("连续使用 "))
+        XCTAssertTrue(asleepText.contains("实际待机 约 "))
     }
 }

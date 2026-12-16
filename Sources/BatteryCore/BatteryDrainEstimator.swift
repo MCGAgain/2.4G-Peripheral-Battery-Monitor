@@ -1,21 +1,62 @@
 import Foundation
 
-/// Immutable snapshot of a peripheral's estimated active drain speed and remaining runtime.
+/// Compact formatter for per-device active usage durations (e.g. "2小时38分", "45分钟").
+public enum DeviceUsageFormatter {
+    public static func formatDuration(_ seconds: TimeInterval) -> String {
+        let clamped = max(0, seconds)
+        let totalMinutes = Int(floor(clamped / 60.0))
+        if totalMinutes < 1 {
+            return "< 1分钟"
+        }
+        if totalMinutes < 60 {
+            return "\(totalMinutes)分钟"
+        }
+        let hours = totalMinutes / 60
+        let remMinutes = totalMinutes % 60
+        return remMinutes > 0 ? "\(hours)小时\(remMinutes)分" : "\(hours)小时"
+    }
+}
+
+/// Immutable snapshot of a peripheral's dual-horizon remaining runtime estimate:
+/// 1. **Continuous active usage** (`连续使用时长`) — active online usage excluding sleep/standby.
+/// 2. **Real-world standby/calendar** (`实际待机时长`) — daily usage rhythm including standby & sleep.
 public struct BatteryDrainEstimate: Equatable, Sendable {
-    /// Smoothed active discharge rate in percent per hour (strictly > 0).
-    public let drainRatePerHour: Double
-    /// Estimated remaining active runtime in seconds (frozen when `isPaused == true`).
-    public let remainingSeconds: TimeInterval
-    /// True while the peripheral is asleep (estimate is frozen and not recalculated).
+    /// Smoothed active discharge rate in percent per hour (`nil` while still collecting active drops).
+    public let drainRatePerHour: Double?
+    /// Estimated remaining continuous active usage runtime in seconds (frozen when `isPaused == true`).
+    public let remainingSeconds: TimeInterval?
+    /// True while the peripheral is asleep (continuous estimate is frozen and not recalculated).
     public let isPaused: Bool
 
-    public init(drainRatePerHour: Double, remainingSeconds: TimeInterval, isPaused: Bool) {
+    /// Smoothed real-world calendar discharge rate in percent per day (`nil` until >= 20h span).
+    public let dailyDrainRatePerDay: Double?
+    /// Estimated remaining real-world standby/calendar days factoring in daily usage rhythm.
+    public let realWorldRemainingDays: Double?
+
+    public init(
+        drainRatePerHour: Double?,
+        remainingSeconds: TimeInterval?,
+        isPaused: Bool,
+        dailyDrainRatePerDay: Double? = nil,
+        realWorldRemainingDays: Double? = nil
+    ) {
         self.drainRatePerHour = drainRatePerHour
-        self.remainingSeconds = max(0, remainingSeconds)
+        self.remainingSeconds = remainingSeconds.map { max(0, $0) }
         self.isPaused = isPaused
+        self.dailyDrainRatePerDay = dailyDrainRatePerDay
+        self.realWorldRemainingDays = realWorldRemainingDays.map { max(0, $0) }
+    }
+
+    public var hasContinuousEstimate: Bool {
+        drainRatePerHour != nil && remainingSeconds != nil
+    }
+
+    public var hasRealWorldEstimate: Bool {
+        dailyDrainRatePerDay != nil && realWorldRemainingDays != nil
     }
 
     public var formattedRemainingTime: String {
+        guard let remainingSeconds else { return "--" }
         let totalMinutes = Int(floor(remainingSeconds / 60.0))
         if totalMinutes < 1 {
             return "< 1分钟"
@@ -43,63 +84,153 @@ public struct BatteryDrainEstimate: Equatable, Sendable {
     }
 
     public var formattedDrainRate: String {
+        guard let drainRatePerHour else { return "--" }
         if drainRatePerHour >= 0.2 {
             return String(format: "%.1f%%/时", drainRatePerHour)
         }
         return String(format: "%.1f%%/天", drainRatePerHour * 24.0)
     }
 
-    /// Compact single-line caption sized cleanly for `BatteryMonitor`'s 2-column device cards.
-    public var compactCardLabel: String {
-        if isPaused {
-            return formattedRemainingTime
+    public var formattedRealWorldDays: String {
+        guard let days = realWorldRemainingDays else { return "--" }
+        if days < 1.0 {
+            return "< 1天"
         }
-        return "\(formattedRemainingTime) · \(formattedDrainRate)"
+        let rounded = Int(round(days))
+        if rounded >= 100 {
+            return "> 99天"
+        }
+        return "约 \(max(1, rounded))天"
     }
 
-    /// Detailed hover tooltip explaining active-only measurement and pause state.
-    public var tooltipText: String {
-        if isPaused {
-            return "预计可用 \(formattedRemainingTime)（设备休眠中，已暂停计算）"
+    public var formattedDailyDrainRate: String {
+        guard let rate = dailyDrainRatePerDay else { return "--" }
+        return String(format: "%.1f%%/天", rate)
+    }
+
+    /// Compact card caption for continuous active usage (`连续使用 约 10小时`).
+    public var compactContinuousLabel: String? {
+        guard hasContinuousEstimate else { return nil }
+        return "连续使用 \(formattedRemainingTime)"
+    }
+
+    /// Compact card caption for real-world calendar standby duration (`实际待机 约 16天`).
+    public var compactRealWorldLabel: String? {
+        guard hasRealWorldEstimate else { return nil }
+        return "实际待机 \(formattedRealWorldDays)"
+    }
+
+    /// Single-line summary combining available horizons cleanly.
+    public var compactCardLabel: String {
+        if let cont = compactContinuousLabel, let real = compactRealWorldLabel {
+            return "\(cont) · \(real)"
         }
-        return "预计可用 \(formattedRemainingTime) · 耗电约 \(formattedDrainRate)（仅统计活跃时段）"
+        if let cont = compactContinuousLabel {
+            return cont
+        }
+        if let real = compactRealWorldLabel {
+            return real
+        }
+        return "统计耗电中"
+    }
+
+    /// Detailed hover tooltip explaining continuous vs real-world standby measurements and pause state.
+    public var tooltipText: String {
+        var lines: [String] = []
+        if hasContinuousEstimate {
+            if isPaused {
+                lines.append("连续使用时长：\(formattedRemainingTime)（休眠中，已暂停计算）")
+            } else {
+                lines.append("连续使用时长：\(formattedRemainingTime)（耗电约 \(formattedDrainRate)，仅计活跃时段）")
+            }
+        }
+        if hasRealWorldEstimate {
+            lines.append("实际待机时长：\(formattedRealWorldDays)（日均约 \(formattedDailyDrainRate)，含日常待机）")
+        } else {
+            lines.append("实际待机时长：跨日电量更新后自动按天估算")
+        }
+        return lines.joined(separator: "\n")
     }
 }
 
-/// Strictly O(1) time and O(1) space dynamic active-drain estimator (~64 bytes per device).
+/// Strictly O(1) time and O(1) space dual-horizon battery drain & daily active-usage estimator (~160 bytes/device).
 ///
 /// Algorithm highlights:
-/// - **Zero extra polling**: updates piggyback directly on existing battery polls and ONLY
-///   recalculate remaining runtime when the battery percentage actually updates (drops or charges).
-/// - **Minimal CPU cycles**: steady unchanged-level syncs execute 1 subtraction, 1 range check,
-///   and 1 addition — zero divisions, zero allocations, zero UI/UserDefaults writes.
-/// - **Immediate provisional estimate**: produces an initial estimate on the very first valid
-///   drop (`>= 60s`), sharpens rapidly on the first full integer interval (`alpha = 0.70`), and
-///   adapts dynamically to sudden load shifts like keyboard backlight on/off (`alpha = 0.55`).
-/// - **Charge reset (`>= +3%` rise)**: ignores `+1%..+2%` minor voltage bounce; rises `>= +3%`
-///   clear prior drain data to start fresh post-charge calculation.
-/// - **Strict sleep isolation**: `pauseTracking()` stops active timing and freezes the remaining
-///   estimate; inter-poll gaps > 15m are also rejected as session breaks.
+/// - **Zero extra polling**: piggybacks solely on existing battery polls; visible runtime estimates
+///   refresh only on actual battery drops, confirmed charges, or >= 20h daily rollovers.
+/// - **Plan B delayed charge confirmation**:
+///   - Confirmed USB wired charging (via `BatteryStore`) or wireless jumps `>= +15%` reset immediately
+///     and show "统计耗电中" until the first genuine post-charge battery drop occurs.
+///   - Moderate wireless rises (`+3%..+14%`) require **10 minutes of sustained active usage** without
+///     collapsing back down before resetting; resting lithium voltage rebounds (even lasting 15+ min
+///     while idle before collapsing in seconds under load) are silently discarded with zero data loss.
+/// - **O(1) EWMV + Consecutive Huber Outlier Guard**:
+///   - Tracks exponentially weighted variance (`emaVariance`) alongside `emaDrainRatePerHour`.
+///   - One-off extreme anomalies (`|z| > 2.5` after `dropCount >= 3`) are Huber-winsorized with tiny
+///     weight (`alpha = 0.10`), suppressing single-sample ADC glitches by ~90%.
+///   - Two consecutive extreme samples in the same direction confirm a genuine load shift (e.g.
+///     turning keyboard RGB backlight on/off) and adapt rapidly (`alpha = 0.55`).
+/// - **Zero-overhead usage duration**: reuses the exact active `dt` already computed per poll to track
+///   `todayActiveSeconds` and `yesterdayActiveSeconds` in O(1) with 1 addition and zero extra timers.
 public struct BatteryDrainState: Codable, Equatable, Sendable {
-    public static let maxContinuousActiveGap: TimeInterval = 900.0       // 15 min
-    public static let minDropIntervalSeconds: TimeInterval = 60.0        // reject <60s glitches
-    public static let chargeResetMinRise: Int = 3                        // >= +3% rise -> charged, reset calculation
-    public static let minDrainRatePerHour: Double = 0.02                 // ~208 days max
-    public static let maxDrainRatePerHour: Double = 60.0                 // ~1.67 hours min
+    // Active continuous estimator constants
+    public static let maxContinuousActiveGap: TimeInterval = 900.0            // 15 min
+    public static let minDropIntervalPerPercentSeconds: TimeInterval = 120.0  // reject <2m/% ADC snap-back glitches
+    public static let pendingChargeMinRise: Int = 3                           // +3%..+14% -> delayed active confirmation
+    public static let immediateChargeMinRise: Int = 15                        // >= +15% -> immediate charge/swap reset
+    public static let pendingChargeConfirmActiveSeconds: TimeInterval = 600.0 // 10 min active load confirmation
+    public static let minDrainRatePerHour: Double = 0.02                      // ~208 days continuous max
+    public static let maxDrainRatePerHour: Double = 20.0                      // 5 hours continuous min (even full RGB)
+    public static let maxPlausibleSingleDropRatePerHour: Double = 25.0        // spikes >25%/h rejected as ADC bounce
     public static let steadyAlpha: Double = 0.30
     public static let regimeShiftAlpha: Double = 0.55
-    public static let exactEdgeCorrectionAlpha: Double = 0.70            // fast lock-on after provisional first drop
+    public static let exactEdgeCorrectionAlpha: Double = 0.70
+    public static let varianceBeta: Double = 0.25
+    public static let outlierZScoreThreshold: Double = 2.5
+    public static let outlierHuberSigmaCap: Double = 1.5
+    public static let outlierDampedAlpha: Double = 0.10
+    public static let minRelativeSigmaFloor: Double = 0.25
     public static let regimeShiftHighRatio: Double = 1.6
     public static let regimeShiftLowRatio: Double = 0.6
-    public static let defaultStaleTTL: TimeInterval = 7 * 86_400.0       // 7 days
 
+    // Daily real-world standby estimator constants
+    public static let minDailyRolloverSeconds: TimeInterval = 20 * 3600.0     // >= 20h span (~full day incl. standby)
+    public static let maxDailyRolloverSeconds: TimeInterval = 14 * 86_400.0   // rebase if offline > 14 days
+    public static let minDailyDrainPerDay: Double = 0.05                      // ~2000 days max
+    public static let maxDailyDrainPerDay: Double = 80.0                      // ~1.25 days min
+    public static let dailySteadyAlpha: Double = 0.35
+    public static let dailyRegimeShiftAlpha: Double = 0.55
+
+    public static let defaultStaleTTL: TimeInterval = 7 * 86_400.0            // 7 days
+
+    // Active continuous state (O(1))
     public var anchorLevel: Int?
     public var anchorIsExactEdge: Bool
     public var accumulatedActiveSeconds: Double
     public var emaDrainRatePerHour: Double?
+    public var emaVariance: Double
+    public var consecutiveOutlierCount: Int
+    public var lastOutlierSign: Int
     public var dropCount: Int
     public var cachedRemainingSeconds: Double?
     public var lastEstimateUpdatedAt: Date?
+
+    // Plan B delayed wireless charge confirmation state (O(1))
+    public var pendingChargeLevel: Int?
+    public var pendingChargeActiveSeconds: Double
+
+    // Daily real-world standby state (O(1))
+    public var dailyAnchorLevel: Int?
+    public var dailyAnchorDate: Date?
+    public var emaDailyDrainPerDay: Double?
+    public var dailySampleCount: Int
+    public var cachedRealWorldDays: Double?
+    public var lastDailyUpdatedAt: Date?
+
+    // Zero-overhead per-device active usage duration (O(1))
+    public var usageDayKey: Int?
+    public var todayActiveSeconds: Double
+    public var yesterdayActiveSeconds: Double
 
     // Transient runtime-only timestamp (never persisted across launches so app-closed gaps are excluded).
     private var lastActiveTimestamp: Date?
@@ -109,9 +240,23 @@ public struct BatteryDrainState: Codable, Equatable, Sendable {
         case anchorIsExactEdge
         case accumulatedActiveSeconds
         case emaDrainRatePerHour
+        case emaVariance
+        case consecutiveOutlierCount
+        case lastOutlierSign
         case dropCount
         case cachedRemainingSeconds
         case lastEstimateUpdatedAt
+        case pendingChargeLevel
+        case pendingChargeActiveSeconds
+        case dailyAnchorLevel
+        case dailyAnchorDate
+        case emaDailyDrainPerDay
+        case dailySampleCount
+        case cachedRealWorldDays
+        case lastDailyUpdatedAt
+        case usageDayKey
+        case todayActiveSeconds
+        case yesterdayActiveSeconds
     }
 
     public init(
@@ -119,17 +264,45 @@ public struct BatteryDrainState: Codable, Equatable, Sendable {
         anchorIsExactEdge: Bool = false,
         accumulatedActiveSeconds: Double = 0,
         emaDrainRatePerHour: Double? = nil,
+        emaVariance: Double = 0,
+        consecutiveOutlierCount: Int = 0,
+        lastOutlierSign: Int = 0,
         dropCount: Int = 0,
         cachedRemainingSeconds: Double? = nil,
-        lastEstimateUpdatedAt: Date? = nil
+        lastEstimateUpdatedAt: Date? = nil,
+        pendingChargeLevel: Int? = nil,
+        pendingChargeActiveSeconds: Double = 0,
+        dailyAnchorLevel: Int? = nil,
+        dailyAnchorDate: Date? = nil,
+        emaDailyDrainPerDay: Double? = nil,
+        dailySampleCount: Int = 0,
+        cachedRealWorldDays: Double? = nil,
+        lastDailyUpdatedAt: Date? = nil,
+        usageDayKey: Int? = nil,
+        todayActiveSeconds: Double = 0,
+        yesterdayActiveSeconds: Double = 0
     ) {
         self.anchorLevel = anchorLevel
         self.anchorIsExactEdge = anchorIsExactEdge
         self.accumulatedActiveSeconds = accumulatedActiveSeconds
         self.emaDrainRatePerHour = emaDrainRatePerHour
+        self.emaVariance = emaVariance
+        self.consecutiveOutlierCount = consecutiveOutlierCount
+        self.lastOutlierSign = lastOutlierSign
         self.dropCount = dropCount
         self.cachedRemainingSeconds = cachedRemainingSeconds
         self.lastEstimateUpdatedAt = lastEstimateUpdatedAt
+        self.pendingChargeLevel = pendingChargeLevel
+        self.pendingChargeActiveSeconds = pendingChargeActiveSeconds
+        self.dailyAnchorLevel = dailyAnchorLevel
+        self.dailyAnchorDate = dailyAnchorDate
+        self.emaDailyDrainPerDay = emaDailyDrainPerDay
+        self.dailySampleCount = dailySampleCount
+        self.cachedRealWorldDays = cachedRealWorldDays
+        self.lastDailyUpdatedAt = lastDailyUpdatedAt
+        self.usageDayKey = usageDayKey
+        self.todayActiveSeconds = todayActiveSeconds
+        self.yesterdayActiveSeconds = yesterdayActiveSeconds
         self.lastActiveTimestamp = nil
     }
 
@@ -139,9 +312,23 @@ public struct BatteryDrainState: Codable, Equatable, Sendable {
         self.anchorIsExactEdge = try c.decodeIfPresent(Bool.self, forKey: .anchorIsExactEdge) ?? false
         self.accumulatedActiveSeconds = try c.decodeIfPresent(Double.self, forKey: .accumulatedActiveSeconds) ?? 0
         self.emaDrainRatePerHour = try c.decodeIfPresent(Double.self, forKey: .emaDrainRatePerHour)
+        self.emaVariance = try c.decodeIfPresent(Double.self, forKey: .emaVariance) ?? 0
+        self.consecutiveOutlierCount = try c.decodeIfPresent(Int.self, forKey: .consecutiveOutlierCount) ?? 0
+        self.lastOutlierSign = try c.decodeIfPresent(Int.self, forKey: .lastOutlierSign) ?? 0
         self.dropCount = try c.decodeIfPresent(Int.self, forKey: .dropCount) ?? 0
         self.cachedRemainingSeconds = try c.decodeIfPresent(Double.self, forKey: .cachedRemainingSeconds)
         self.lastEstimateUpdatedAt = try c.decodeIfPresent(Date.self, forKey: .lastEstimateUpdatedAt)
+        self.pendingChargeLevel = try c.decodeIfPresent(Int.self, forKey: .pendingChargeLevel)
+        self.pendingChargeActiveSeconds = try c.decodeIfPresent(Double.self, forKey: .pendingChargeActiveSeconds) ?? 0
+        self.dailyAnchorLevel = try c.decodeIfPresent(Int.self, forKey: .dailyAnchorLevel)
+        self.dailyAnchorDate = try c.decodeIfPresent(Date.self, forKey: .dailyAnchorDate)
+        self.emaDailyDrainPerDay = try c.decodeIfPresent(Double.self, forKey: .emaDailyDrainPerDay)
+        self.dailySampleCount = try c.decodeIfPresent(Int.self, forKey: .dailySampleCount) ?? 0
+        self.cachedRealWorldDays = try c.decodeIfPresent(Double.self, forKey: .cachedRealWorldDays)
+        self.lastDailyUpdatedAt = try c.decodeIfPresent(Date.self, forKey: .lastDailyUpdatedAt)
+        self.usageDayKey = try c.decodeIfPresent(Int.self, forKey: .usageDayKey)
+        self.todayActiveSeconds = try c.decodeIfPresent(Double.self, forKey: .todayActiveSeconds) ?? 0
+        self.yesterdayActiveSeconds = try c.decodeIfPresent(Double.self, forKey: .yesterdayActiveSeconds) ?? 0
         self.lastActiveTimestamp = nil
     }
 
@@ -151,9 +338,23 @@ public struct BatteryDrainState: Codable, Equatable, Sendable {
         try c.encode(anchorIsExactEdge, forKey: .anchorIsExactEdge)
         try c.encode(accumulatedActiveSeconds, forKey: .accumulatedActiveSeconds)
         try c.encodeIfPresent(emaDrainRatePerHour, forKey: .emaDrainRatePerHour)
+        try c.encode(emaVariance, forKey: .emaVariance)
+        try c.encode(consecutiveOutlierCount, forKey: .consecutiveOutlierCount)
+        try c.encode(lastOutlierSign, forKey: .lastOutlierSign)
         try c.encode(dropCount, forKey: .dropCount)
         try c.encodeIfPresent(cachedRemainingSeconds, forKey: .cachedRemainingSeconds)
         try c.encodeIfPresent(lastEstimateUpdatedAt, forKey: .lastEstimateUpdatedAt)
+        try c.encodeIfPresent(pendingChargeLevel, forKey: .pendingChargeLevel)
+        try c.encode(pendingChargeActiveSeconds, forKey: .pendingChargeActiveSeconds)
+        try c.encodeIfPresent(dailyAnchorLevel, forKey: .dailyAnchorLevel)
+        try c.encodeIfPresent(dailyAnchorDate, forKey: .dailyAnchorDate)
+        try c.encodeIfPresent(emaDailyDrainPerDay, forKey: .emaDailyDrainPerDay)
+        try c.encode(dailySampleCount, forKey: .dailySampleCount)
+        try c.encodeIfPresent(cachedRealWorldDays, forKey: .cachedRealWorldDays)
+        try c.encodeIfPresent(lastDailyUpdatedAt, forKey: .lastDailyUpdatedAt)
+        try c.encodeIfPresent(usageDayKey, forKey: .usageDayKey)
+        try c.encode(todayActiveSeconds, forKey: .todayActiveSeconds)
+        try c.encode(yesterdayActiveSeconds, forKey: .yesterdayActiveSeconds)
     }
 
     public static func == (lhs: BatteryDrainState, rhs: BatteryDrainState) -> Bool {
@@ -161,145 +362,505 @@ public struct BatteryDrainState: Codable, Equatable, Sendable {
         lhs.anchorIsExactEdge == rhs.anchorIsExactEdge &&
         lhs.accumulatedActiveSeconds == rhs.accumulatedActiveSeconds &&
         lhs.emaDrainRatePerHour == rhs.emaDrainRatePerHour &&
+        lhs.emaVariance == rhs.emaVariance &&
+        lhs.consecutiveOutlierCount == rhs.consecutiveOutlierCount &&
+        lhs.lastOutlierSign == rhs.lastOutlierSign &&
         lhs.dropCount == rhs.dropCount &&
         lhs.cachedRemainingSeconds == rhs.cachedRemainingSeconds &&
-        lhs.lastEstimateUpdatedAt == rhs.lastEstimateUpdatedAt
+        lhs.lastEstimateUpdatedAt == rhs.lastEstimateUpdatedAt &&
+        lhs.pendingChargeLevel == rhs.pendingChargeLevel &&
+        lhs.pendingChargeActiveSeconds == rhs.pendingChargeActiveSeconds &&
+        lhs.dailyAnchorLevel == rhs.dailyAnchorLevel &&
+        lhs.dailyAnchorDate == rhs.dailyAnchorDate &&
+        lhs.emaDailyDrainPerDay == rhs.emaDailyDrainPerDay &&
+        lhs.dailySampleCount == rhs.dailySampleCount &&
+        lhs.cachedRealWorldDays == rhs.cachedRealWorldDays &&
+        lhs.lastDailyUpdatedAt == rhs.lastDailyUpdatedAt &&
+        lhs.usageDayKey == rhs.usageDayKey &&
+        lhs.todayActiveSeconds == rhs.todayActiveSeconds &&
+        lhs.yesterdayActiveSeconds == rhs.yesterdayActiveSeconds
     }
 
-    /// O(1) online sync update. Returns `true` only when the visible estimate actually changed.
+    /// True if a legacy persisted rate exceeds physical plausibility (e.g. a 60%/h bounce artifact).
+    public var hasImplausiblePersistedRate: Bool {
+        if let rate = emaDrainRatePerHour, (!rate.isFinite || rate <= 0 || rate > Self.maxDrainRatePerHour) {
+            return true
+        }
+        if let daily = emaDailyDrainPerDay, (!daily.isFinite || daily <= 0 || daily > Self.maxDailyDrainPerDay) {
+            return true
+        }
+        return false
+    }
+
+    /// Returns today's active usage duration for `now` (automatically returning `0` if a new day began
+    /// while the device hasn't woken yet today).
+    public func activeUsageSecondsToday(at now: Date = Date(), calendar: Calendar = .current) -> Double {
+        let todayKey = Self.localDayKey(for: now, calendar: calendar)
+        if usageDayKey == todayKey {
+            return max(0, todayActiveSeconds)
+        }
+        return 0
+    }
+
+    /// Returns yesterday's active usage duration relative to `now`.
+    public func activeUsageSecondsYesterday(at now: Date = Date(), calendar: Calendar = .current) -> Double {
+        let todayKey = Self.localDayKey(for: now, calendar: calendar)
+        if usageDayKey == todayKey {
+            return max(0, yesterdayActiveSeconds)
+        }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
+           usageDayKey == Self.localDayKey(for: yesterday, calendar: calendar) {
+            return max(0, todayActiveSeconds)
+        }
+        return 0
+    }
+
+    /// O(1) online sync update. Returns `true` only when a visible runtime estimate actually changed.
     @discardableResult
     public mutating func recordOnline(
         level: Int,
         at now: Date,
         powerSource: PowerSource,
-        staleTTL: TimeInterval = BatteryDrainState.defaultStaleTTL
+        staleTTL: TimeInterval = BatteryDrainState.defaultStaleTTL,
+        calendar: Calendar = .current
     ) -> Bool {
         guard (1...100).contains(level) else { return false }
 
         let oldRemaining = cachedRemainingSeconds
         let oldRate = emaDrainRatePerHour
+        let oldDailyDays = cachedRealWorldDays
+        let oldDailyRate = emaDailyDrainPerDay
 
         pruneIfStale(now: now, ttl: staleTTL)
+
+        // Compute valid active time delta once (reused by both drain estimator & daily usage tracker).
+        let validDt: Double
+        if let lastActive = lastActiveTimestamp {
+            let dt = now.timeIntervalSince(lastActive)
+            validDt = (dt > 0 && dt <= Self.maxContinuousActiveGap) ? dt : 0
+        } else {
+            validDt = 0
+        }
+        lastActiveTimestamp = now
+
+        // O(1) daily active usage accumulation (1 addition, 0 extra timers).
+        accumulateUsageDuration(validDt: validDt, at: now, calendar: calendar)
+
+        if dailyAnchorLevel == nil || dailyAnchorDate == nil {
+            dailyAnchorLevel = level
+            dailyAnchorDate = now
+        }
 
         guard let anchor = anchorLevel else {
             anchorLevel = level
             anchorIsExactEdge = false
             accumulatedActiveSeconds = 0
-            lastActiveTimestamp = now
+            pendingChargeLevel = nil
+            pendingChargeActiveSeconds = 0
             if emaDrainRatePerHour != nil {
-                recomputeEstimate(for: level, at: now)
+                recomputeContinuousEstimate(for: level, at: now)
             }
-            return cachedRemainingSeconds != oldRemaining || emaDrainRatePerHour != oldRate
+            updateDailyEstimator(level: level, at: now, levelJustDropped: false)
+            return didVisibleEstimateChange(
+                oldRemaining: oldRemaining,
+                oldRate: oldRate,
+                oldDailyDays: oldDailyDays,
+                oldDailyRate: oldDailyRate
+            )
         }
 
-        if let lastActive = lastActiveTimestamp {
-            let dt = now.timeIntervalSince(lastActive)
-            if dt > 0 && dt <= Self.maxContinuousActiveGap {
-                accumulatedActiveSeconds += dt
-            }
+        // Plan B: Handle wireless rises before normal active accumulation.
+        if level >= anchor + Self.immediateChargeMinRise {
+            // Large jump (>= +15%): definitely charged or swapped battery -> reset immediately.
+            resetDrainModelsPreservingUsage(anchorLevel: level, at: now)
+            return didVisibleEstimateChange(
+                oldRemaining: oldRemaining,
+                oldRate: oldRate,
+                oldDailyDays: oldDailyDays,
+                oldDailyRate: oldDailyRate
+            )
         }
-        lastActiveTimestamp = now
+
+        if level >= anchor + Self.pendingChargeMinRise {
+            // Moderate wireless rise (+3%..+14%): hold in pending state until sustained >= 10m active use
+            // so resting lithium voltage rebounds (even 15m+ idle before collapsing on keypress) never
+            // wipe learned models.
+            if let peak = pendingChargeLevel {
+                pendingChargeLevel = max(peak, level)
+                pendingChargeActiveSeconds += validDt
+            } else {
+                pendingChargeLevel = level
+                pendingChargeActiveSeconds = 0
+            }
+
+            if pendingChargeActiveSeconds >= Self.pendingChargeConfirmActiveSeconds {
+                // Confirmed genuine charge! Clear old drain models; UI shows "统计耗电中" until first drop.
+                resetDrainModelsPreservingUsage(anchorLevel: level, at: now)
+            }
+            return didVisibleEstimateChange(
+                oldRemaining: oldRemaining,
+                oldRate: oldRate,
+                oldDailyDays: oldDailyDays,
+                oldDailyRate: oldDailyRate
+            )
+        }
+
+        // Level is < anchor + 3%: any earlier pending rise collapsed -> confirmed voltage rebound!
+        if pendingChargeLevel != nil {
+            pendingChargeLevel = nil
+            pendingChargeActiveSeconds = 0
+        }
+
+        accumulatedActiveSeconds += validDt
+        var levelJustDropped = false
 
         if level < anchor {
-            // Actual percentage drop -> O(1) adaptive EWMA update + refresh estimate alongside battery update.
+            levelJustDropped = true
             let delta = Double(anchor - level)
-            if accumulatedActiveSeconds >= Self.minDropIntervalSeconds {
+            let requiredSeconds = delta * Self.minDropIntervalPerPercentSeconds
+            if accumulatedActiveSeconds >= requiredSeconds {
                 let dtHours = accumulatedActiveSeconds / 3600.0
                 let rawRate = delta / dtHours
-                let clampedRate = min(Self.maxDrainRatePerHour, max(Self.minDrainRatePerHour, rawRate))
-                if let prev = emaDrainRatePerHour {
-                    let ratio = clampedRate / prev
-                    let alpha: Double
-                    if dropCount == 1 && anchorIsExactEdge {
-                        // First full unbiased interval after a provisional first drop -> lock on fast.
-                        alpha = Self.exactEdgeCorrectionAlpha
-                    } else if ratio >= Self.regimeShiftHighRatio || ratio <= Self.regimeShiftLowRatio {
-                        alpha = Self.regimeShiftAlpha
-                    } else {
-                        alpha = Self.steadyAlpha
-                    }
-                    emaDrainRatePerHour = prev + alpha * (clampedRate - prev)
+                if rawRate <= Self.maxPlausibleSingleDropRatePerHour {
+                    let clampedRate = min(Self.maxDrainRatePerHour, max(Self.minDrainRatePerHour, rawRate))
+                    incorporateActiveDropRate(clampedRate)
+                    dropCount += 1
+                    anchorIsExactEdge = true
                 } else {
-                    emaDrainRatePerHour = clampedRate
+                    anchorIsExactEdge = false
                 }
-                dropCount += 1
+            } else {
+                anchorIsExactEdge = false
             }
             anchorLevel = level
-            anchorIsExactEdge = true
             accumulatedActiveSeconds = 0
-            recomputeEstimate(for: level, at: now)
-        } else if level >= anchor + Self.chargeResetMinRise {
-            // Significant rise (>= +3%) -> device was charged / battery replaced: clear prior drain model.
-            resetAll(anchorLevel: level, at: now)
+            recomputeContinuousEstimate(for: level, at: now)
         }
-        // Unchanged level (level == anchor) or minor +1..2% voltage bounce: zero extra computation.
+        // Unchanged level (level == anchor) or tiny +1..2% bounce: zero extra work.
 
-        return cachedRemainingSeconds != oldRemaining || emaDrainRatePerHour != oldRate
+        updateDailyEstimator(level: level, at: now, levelJustDropped: levelJustDropped)
+
+        return didVisibleEstimateChange(
+            oldRemaining: oldRemaining,
+            oldRate: oldRate,
+            oldDailyDays: oldDailyDays,
+            oldDailyRate: oldDailyRate
+        )
     }
 
     /// Cold-start one-shot bootstrap from bounded persisted history (<= 48 points) when a device
-    /// already has local drop records but no learned rate yet.
+    /// already has local drop records but lacks continuous, daily, or today's usage stats.
     public mutating func bootstrap(
         from history: [BatterySample],
         powerSource: PowerSource,
-        staleTTL: TimeInterval = BatteryDrainState.defaultStaleTTL
+        staleTTL: TimeInterval = BatteryDrainState.defaultStaleTTL,
+        calendar: Calendar = .current
     ) {
-        guard emaDrainRatePerHour == nil, history.count >= 2 else { return }
+        guard history.count >= 2 else { return }
+        let needsContinuous = (emaDrainRatePerHour == nil)
+        let needsDaily = (emaDailyDrainPerDay == nil)
+        let needsUsage = (usageDayKey == nil)
+        guard needsContinuous || needsDaily || needsUsage else { return }
+
         var replay = BatteryDrainState()
         for sample in history {
-            replay.recordOnline(level: sample.level, at: sample.timestamp, powerSource: powerSource, staleTTL: staleTTL)
+            replay.recordOnline(
+                level: sample.level,
+                at: sample.timestamp,
+                powerSource: powerSource,
+                staleTTL: staleTTL,
+                calendar: calendar
+            )
         }
         replay.pauseTracking()
-        if replay.emaDrainRatePerHour != nil {
-            self = replay
+
+        if needsContinuous && needsDaily {
+            if replay.emaDrainRatePerHour != nil || replay.emaDailyDrainPerDay != nil {
+                let preservedDayKey = self.usageDayKey
+                let preservedToday = self.todayActiveSeconds
+                let preservedYesterday = self.yesterdayActiveSeconds
+                self = replay
+                if preservedDayKey != nil {
+                    self.usageDayKey = preservedDayKey
+                    self.todayActiveSeconds = preservedToday
+                    self.yesterdayActiveSeconds = preservedYesterday
+                }
+                return
+            }
+        }
+        if needsDaily, replay.emaDailyDrainPerDay != nil {
+            self.dailyAnchorLevel = replay.dailyAnchorLevel
+            self.dailyAnchorDate = replay.dailyAnchorDate
+            self.emaDailyDrainPerDay = replay.emaDailyDrainPerDay
+            self.dailySampleCount = replay.dailySampleCount
+            self.cachedRealWorldDays = replay.cachedRealWorldDays
+            self.lastDailyUpdatedAt = replay.lastDailyUpdatedAt
+        }
+        if needsContinuous, replay.emaDrainRatePerHour != nil {
+            self.anchorLevel = replay.anchorLevel
+            self.anchorIsExactEdge = replay.anchorIsExactEdge
+            self.accumulatedActiveSeconds = replay.accumulatedActiveSeconds
+            self.emaDrainRatePerHour = replay.emaDrainRatePerHour
+            self.emaVariance = replay.emaVariance
+            self.consecutiveOutlierCount = replay.consecutiveOutlierCount
+            self.lastOutlierSign = replay.lastOutlierSign
+            self.dropCount = replay.dropCount
+            self.cachedRemainingSeconds = replay.cachedRemainingSeconds
+            self.lastEstimateUpdatedAt = replay.lastEstimateUpdatedAt
+        }
+        if needsUsage, replay.usageDayKey != nil {
+            self.usageDayKey = replay.usageDayKey
+            self.todayActiveSeconds = replay.todayActiveSeconds
+            self.yesterdayActiveSeconds = replay.yesterdayActiveSeconds
         }
     }
 
     /// Freezes active-time tracking when device sleeps, disconnects, charges, or Mac enters sleep.
-    /// Intentionally does NOT alter `cachedRemainingSeconds`.
+    /// Intentionally does NOT alter cached runtime estimates or today's usage total.
     public mutating func pauseTracking() {
         lastActiveTimestamp = nil
     }
 
     /// Expires stale learned drain state after prolonged inactivity (default 7 days).
     public mutating func pruneIfStale(now: Date, ttl: TimeInterval = BatteryDrainState.defaultStaleTTL) {
-        guard let lastUpdated = lastEstimateUpdatedAt else { return }
-        if now.timeIntervalSince(lastUpdated) > ttl {
-            resetAll(anchorLevel: nil, at: nil)
+        let latestUpdate: Date?
+        switch (lastEstimateUpdatedAt, lastDailyUpdatedAt) {
+        case let (a?, b?):
+            latestUpdate = max(a, b)
+        case let (a?, nil):
+            latestUpdate = a
+        case let (nil, b?):
+            latestUpdate = b
+        case (nil, nil):
+            latestUpdate = nil
+        }
+        guard let latest = latestUpdate else { return }
+        if now.timeIntervalSince(latest) > ttl {
+            resetDrainModelsPreservingUsage(anchorLevel: nil, at: nil)
         }
     }
 
+    /// Resets drain models (e.g. after confirmed charging or battery replacement) while preserving
+    /// today's / yesterday's active usage duration counters.
     public mutating func resetAll(anchorLevel: Int?, at now: Date?) {
+        resetDrainModelsPreservingUsage(anchorLevel: anchorLevel, at: now)
+    }
+
+    public func currentEstimate(isAsleep: Bool) -> BatteryDrainEstimate? {
+        let validRate: Double?
+        let validRemaining: TimeInterval?
+        if let rate = emaDrainRatePerHour,
+           let remaining = cachedRemainingSeconds,
+           rate.isFinite, rate > 0, rate <= Self.maxDrainRatePerHour,
+           remaining.isFinite, remaining >= 0 {
+            validRate = rate
+            validRemaining = remaining
+        } else {
+            validRate = nil
+            validRemaining = nil
+        }
+
+        let validDailyRate: Double?
+        let validRealDays: Double?
+        if let dailyRate = emaDailyDrainPerDay,
+           let realDays = cachedRealWorldDays,
+           dailyRate.isFinite, dailyRate > 0, dailyRate <= Self.maxDailyDrainPerDay,
+           realDays.isFinite, realDays >= 0 {
+            validDailyRate = dailyRate
+            validRealDays = realDays
+        } else {
+            validDailyRate = nil
+            validRealDays = nil
+        }
+
+        guard validRate != nil || validDailyRate != nil else {
+            return nil
+        }
+
+        return BatteryDrainEstimate(
+            drainRatePerHour: validRate,
+            remainingSeconds: validRemaining,
+            isPaused: isAsleep,
+            dailyDrainRatePerDay: validDailyRate,
+            realWorldRemainingDays: validRealDays
+        )
+    }
+
+    // MARK: - Private O(1) Algorithms
+
+    /// O(1) EWMV + Consecutive-Confirmation Huber Outlier Guard.
+    private mutating func incorporateActiveDropRate(_ clampedRate: Double) {
+        guard let prev = emaDrainRatePerHour else {
+            emaDrainRatePerHour = clampedRate
+            emaVariance = 0
+            consecutiveOutlierCount = 0
+            lastOutlierSign = 0
+            return
+        }
+
+        let diff = clampedRate - prev
+        if dropCount == 1 && anchorIsExactEdge {
+            // First full exact-edge drop after provisional estimate -> fast lock-on.
+            emaDrainRatePerHour = prev + Self.exactEdgeCorrectionAlpha * diff
+            emaVariance = diff * diff * Self.varianceBeta
+            consecutiveOutlierCount = 0
+            lastOutlierSign = 0
+            return
+        }
+
+        let sigma = max(sqrt(max(0, emaVariance)), prev * Self.minRelativeSigmaFloor)
+        let zScore = abs(diff) / sigma
+        let sign = diff >= 0 ? 1 : -1
+
+        if dropCount >= 3 && zScore > Self.outlierZScoreThreshold {
+            if consecutiveOutlierCount >= 1 && lastOutlierSign == sign {
+                // Second consecutive extreme reading in the SAME direction -> confirmed load shift
+                // (e.g. keyboard RGB backlight genuinely stayed ON or OFF). Adapt rapidly!
+                emaDrainRatePerHour = prev + Self.regimeShiftAlpha * diff
+                emaVariance = (1.0 - Self.varianceBeta) * (emaVariance + Self.varianceBeta * diff * diff)
+                consecutiveOutlierCount = 0
+                lastOutlierSign = 0
+            } else {
+                // Single isolated extreme outlier -> Huber-winsorize to suppress ~90% of glitch impact
+                // without inflating variance or ruining steady estimates.
+                let cappedStep = Double(sign) * Self.outlierHuberSigmaCap * sigma
+                let nudged = prev + Self.outlierDampedAlpha * cappedStep
+                emaDrainRatePerHour = min(Self.maxDrainRatePerHour, max(Self.minDrainRatePerHour, nudged))
+                consecutiveOutlierCount = 1
+                lastOutlierSign = sign
+            }
+            return
+        }
+
+        // Normal sample -> standard adaptive EWMA + West/Welford exponentially weighted variance.
+        consecutiveOutlierCount = 0
+        lastOutlierSign = 0
+        let ratio = clampedRate / prev
+        let alpha = (ratio >= Self.regimeShiftHighRatio || ratio <= Self.regimeShiftLowRatio)
+            ? Self.regimeShiftAlpha
+            : Self.steadyAlpha
+        emaDrainRatePerHour = prev + alpha * diff
+        emaVariance = (1.0 - Self.varianceBeta) * (emaVariance + Self.varianceBeta * diff * diff)
+    }
+
+    private mutating func resetDrainModelsPreservingUsage(anchorLevel: Int?, at now: Date?) {
         self.anchorLevel = anchorLevel
         self.anchorIsExactEdge = false
         self.accumulatedActiveSeconds = 0
         self.emaDrainRatePerHour = nil
+        self.emaVariance = 0
+        self.consecutiveOutlierCount = 0
+        self.lastOutlierSign = 0
         self.dropCount = 0
         self.cachedRemainingSeconds = nil
         self.lastEstimateUpdatedAt = now
+        self.pendingChargeLevel = nil
+        self.pendingChargeActiveSeconds = 0
+        self.dailyAnchorLevel = anchorLevel
+        self.dailyAnchorDate = now
+        self.emaDailyDrainPerDay = nil
+        self.dailySampleCount = 0
+        self.cachedRealWorldDays = nil
+        self.lastDailyUpdatedAt = nil
         self.lastActiveTimestamp = now
     }
 
-    public func currentEstimate(isAsleep: Bool) -> BatteryDrainEstimate? {
-        guard let rate = emaDrainRatePerHour,
-              let remaining = cachedRemainingSeconds,
-              rate.isFinite, rate > 0,
-              remaining.isFinite, remaining >= 0 else {
-            return nil
+    private mutating func accumulateUsageDuration(validDt: Double, at now: Date, calendar: Calendar) {
+        let todayKey = Self.localDayKey(for: now, calendar: calendar)
+        if let existingKey = usageDayKey {
+            if existingKey != todayKey {
+                if let yesterdayDate = calendar.date(byAdding: .day, value: -1, to: now),
+                   existingKey == Self.localDayKey(for: yesterdayDate, calendar: calendar) {
+                    yesterdayActiveSeconds = todayActiveSeconds
+                } else {
+                    yesterdayActiveSeconds = 0
+                }
+                usageDayKey = todayKey
+                todayActiveSeconds = 0
+            }
+        } else {
+            usageDayKey = todayKey
+            todayActiveSeconds = 0
+            yesterdayActiveSeconds = 0
         }
-        return BatteryDrainEstimate(
-            drainRatePerHour: rate,
-            remainingSeconds: remaining,
-            isPaused: isAsleep
-        )
+        if validDt > 0 {
+            todayActiveSeconds += validDt
+        }
     }
 
-    private mutating func recomputeEstimate(for level: Int, at now: Date) {
+    internal static func localDayKey(for date: Date, calendar: Calendar = .current) -> Int {
+        let comps = calendar.dateComponents([.year, .month, .day], from: date)
+        return (comps.year ?? 0) * 10_000 + (comps.month ?? 0) * 100 + (comps.day ?? 0)
+    }
+
+    private mutating func updateDailyEstimator(level: Int, at now: Date, levelJustDropped: Bool) {
+        guard let dAnchor = dailyAnchorLevel, let dDate = dailyAnchorDate else {
+            dailyAnchorLevel = level
+            dailyAnchorDate = now
+            return
+        }
+
+        let elapsed = now.timeIntervalSince(dDate)
+        if elapsed < 0 {
+            return
+        }
+        if elapsed > Self.maxDailyRolloverSeconds {
+            dailyAnchorLevel = level
+            dailyAnchorDate = now
+            return
+        }
+
+        if level < dAnchor && elapsed >= Self.minDailyRolloverSeconds {
+            let drop = Double(dAnchor - level)
+            let elapsedDays = elapsed / 86_400.0
+            let rawDailyRate = drop / elapsedDays
+            if rawDailyRate >= Self.minDailyDrainPerDay && rawDailyRate <= Self.maxDailyDrainPerDay {
+                if let prev = emaDailyDrainPerDay {
+                    let ratio = rawDailyRate / prev
+                    let alpha = (ratio >= Self.regimeShiftHighRatio || ratio <= Self.regimeShiftLowRatio)
+                        ? Self.dailyRegimeShiftAlpha
+                        : Self.dailySteadyAlpha
+                    emaDailyDrainPerDay = prev + alpha * (rawDailyRate - prev)
+                } else {
+                    emaDailyDrainPerDay = rawDailyRate
+                }
+                dailySampleCount += 1
+            }
+            dailyAnchorLevel = level
+            dailyAnchorDate = now
+            recomputeDailyEstimate(for: level, at: now)
+        } else if levelJustDropped, emaDailyDrainPerDay != nil {
+            recomputeDailyEstimate(for: level, at: now)
+        }
+    }
+
+    private mutating func recomputeContinuousEstimate(for level: Int, at now: Date) {
         guard let rate = emaDrainRatePerHour, rate.isFinite, rate > 0, level > 0 else {
             cachedRemainingSeconds = nil
             return
         }
         cachedRemainingSeconds = (Double(level) / rate) * 3600.0
         lastEstimateUpdatedAt = now
+    }
+
+    private mutating func recomputeDailyEstimate(for level: Int, at now: Date) {
+        guard let rate = emaDailyDrainPerDay, rate.isFinite, rate > 0, level > 0 else {
+            cachedRealWorldDays = nil
+            return
+        }
+        cachedRealWorldDays = Double(level) / rate
+        lastDailyUpdatedAt = now
+    }
+
+    private func didVisibleEstimateChange(
+        oldRemaining: Double?,
+        oldRate: Double?,
+        oldDailyDays: Double?,
+        oldDailyRate: Double?
+    ) -> Bool {
+        cachedRemainingSeconds != oldRemaining ||
+        emaDrainRatePerHour != oldRate ||
+        cachedRealWorldDays != oldDailyDays ||
+        emaDailyDrainPerDay != oldDailyRate
     }
 }

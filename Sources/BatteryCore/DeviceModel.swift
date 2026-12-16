@@ -115,6 +115,8 @@ public struct DeviceSnapshot: Equatable, Sendable {
     public let isWired: Bool
     public let lastKnownLevel: Int?
     public let drainEstimate: BatteryDrainEstimate?
+    public let todayActiveSeconds: TimeInterval
+    public let yesterdayActiveSeconds: TimeInterval
 
     public init(
         descriptor: DeviceDescriptor,
@@ -126,7 +128,9 @@ public struct DeviceSnapshot: Equatable, Sendable {
         isCharging: Bool = false,
         isWired: Bool = false,
         lastKnownLevel: Int? = nil,
-        drainEstimate: BatteryDrainEstimate? = nil
+        drainEstimate: BatteryDrainEstimate? = nil,
+        todayActiveSeconds: TimeInterval = 0,
+        yesterdayActiveSeconds: TimeInterval = 0
     ) {
         self.descriptor = descriptor
         self.state = state
@@ -138,6 +142,8 @@ public struct DeviceSnapshot: Equatable, Sendable {
         self.isWired = isWired
         self.lastKnownLevel = lastKnownLevel ?? level
         self.drainEstimate = drainEstimate
+        self.todayActiveSeconds = max(0, todayActiveSeconds)
+        self.yesterdayActiveSeconds = max(0, yesterdayActiveSeconds)
     }
 
     public var localizedStatusLabel: String {
