@@ -109,7 +109,7 @@ private final class InteractiveQuickDropRowView: AdaptiveGlassModuleView {
         isHovered = false
         isPressed = false
         updateClassicChromeColors(hovered: false, pressed: false)
-        if wasPressed {
+        if wasPressed && !isUsingModuleGlassForTesting {
             AppleSpringMotion.animateRebound(view: self, toScale: 1.0)
         }
     }
@@ -117,7 +117,11 @@ private final class InteractiveQuickDropRowView: AdaptiveGlassModuleView {
     override func mouseDown(with event: NSEvent) {
         isPressed = true
         updateClassicChromeColors(hovered: isHovered, pressed: true)
-        AppleSpringMotion.animateSquish(view: self, scale: 0.962)
+        // In Liquid Glass mode, macOS 27 NSGlassEffectView(effectIsInteractive: true) drives native glass flex
+        // without detaching foreground text from the WindowServer SDF backdrop; in Classic mode use Q-弹 spring.
+        if !isUsingModuleGlassForTesting {
+            AppleSpringMotion.animateSquish(view: self, scale: 0.962)
+        }
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -125,7 +129,9 @@ private final class InteractiveQuickDropRowView: AdaptiveGlassModuleView {
         let inside = bounds.contains(pt)
         isPressed = false
         updateClassicChromeColors(hovered: isHovered, pressed: false)
-        AppleSpringMotion.animateRebound(view: self, toScale: 1.0)
+        if !isUsingModuleGlassForTesting {
+            AppleSpringMotion.animateRebound(view: self, toScale: 1.0)
+        }
         if inside {
             onClick?()
         }
@@ -276,7 +282,7 @@ private final class SettingsNavRowView: AdaptiveGlassModuleView {
         isHovered = false
         isPressed = false
         updateClassicChromeColors(hovered: false, pressed: false)
-        if wasPressed {
+        if wasPressed && !isUsingModuleGlassForTesting {
             AppleSpringMotion.animateRebound(view: self, toScale: 1.0)
         }
     }
@@ -284,7 +290,11 @@ private final class SettingsNavRowView: AdaptiveGlassModuleView {
     override func mouseDown(with event: NSEvent) {
         isPressed = true
         updateClassicChromeColors(hovered: isHovered, pressed: true)
-        AppleSpringMotion.animateSquish(view: self, scale: 0.962)
+        // In Liquid Glass mode, macOS 27 NSGlassEffectView(effectIsInteractive: true) drives native glass flex
+        // without detaching foreground text from the WindowServer SDF backdrop; in Classic mode use Q-弹 spring.
+        if !isUsingModuleGlassForTesting {
+            AppleSpringMotion.animateSquish(view: self, scale: 0.962)
+        }
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -292,7 +302,9 @@ private final class SettingsNavRowView: AdaptiveGlassModuleView {
         let inside = bounds.contains(pt)
         isPressed = false
         updateClassicChromeColors(hovered: isHovered, pressed: false)
-        AppleSpringMotion.animateRebound(view: self, toScale: 1.0)
+        if !isUsingModuleGlassForTesting {
+            AppleSpringMotion.animateRebound(view: self, toScale: 1.0)
+        }
         if inside {
             onClick?()
         }
@@ -827,11 +839,34 @@ public final class PopoverContentViewController: NSViewController {
         }
 
         if direction != .none {
-            AppleSpringMotion.animatePageEntrance(
-                view: container(for: targetPage),
-                titleView: titlePillModule,
-                direction: direction
-            )
+            // In Liquid Glass mode, avoid `transform.translation.x` on a container holding NSGlassEffectViews
+            // (WindowServer SDF glass lags behind child CALayer transforms). Let window height morph smoothly
+            // and subtly crossfade the header title label inside its pill so glass + text remain 100% locked!
+            if isUsingModularGlassLayout {
+                AppleSpringMotion.animatePageEntrance(
+                    view: titleLabel,
+                    titleView: nil,
+                    direction: .none
+                )
+                if !AppleSpringMotion.reduceMotion {
+                    titleLabel.wantsLayer = true
+                    if let titleLayer = titleLabel.layer {
+                        let fade = CABasicAnimation(keyPath: "opacity")
+                        fade.fromValue = Float(0.0)
+                        fade.toValue = Float(1.0)
+                        fade.duration = 0.14
+                        fade.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
+                        fade.isRemovedOnCompletion = true
+                        titleLayer.add(fade, forKey: "apple.page.fade")
+                    }
+                }
+            } else {
+                AppleSpringMotion.animatePageEntrance(
+                    view: container(for: targetPage),
+                    titleView: titleLabel,
+                    direction: direction
+                )
+            }
         }
     }
 
@@ -866,20 +901,6 @@ public final class PopoverContentViewController: NSViewController {
             || abs((rootBottomConstraint?.constant ?? prevBottom) - prevBottom) > 0.5
 
         if sliderVisibilityChanged || geometryChanged {
-            if sliderVisibilityChanged && !shouldHideSlider && isPopoverVisible && !AppleSpringMotion.reduceMotion {
-                transparencySliderSection.wantsLayer = true
-                if let layer = transparencySliderSection.layer {
-                    let slide = CASpringAnimation(keyPath: "transform.translation.y")
-                    slide.fromValue = CGFloat(6.0)
-                    slide.toValue = CGFloat(0.0)
-                    slide.mass = 0.8
-                    slide.stiffness = 340
-                    slide.damping = 28
-                    slide.duration = max(0.20, slide.settlingDuration)
-                    slide.isRemovedOnCompletion = true
-                    layer.add(slide, forKey: "apple.slider.slide")
-                }
-            }
             view.layoutSubtreeIfNeeded()
             lastReportedFittingHeight = fittingHeight()
             if geometryChanged, let onAppearanceModeTransition {

@@ -396,6 +396,7 @@ final class PopoverAndIntegrationsTests: XCTestCase {
         }
 
         panel.showForTesting()
+        XCTAssertFalse(panel.isVerticalScrollerEnabledForTesting, "Compact pages must disable vertical scroller so no phantom scrollbar flashes during back navigation")
         XCTAssertTrue(
             panel.panelContentViewIsSurfaceForTesting,
             "Active surface must be mounted directly as panel.contentView to guarantee zero 90-degree shadow corners"

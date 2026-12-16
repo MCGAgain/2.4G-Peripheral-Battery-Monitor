@@ -39,12 +39,9 @@ public final class FloatingPanelController {
     private var previousFrontmostApp: NSRunningApplication?
     private var globalClickMonitor: Any?
     private var localKeyMonitor: Any?
-    private var anchorWindowMoveObserver: NSObjectProtocol?
-    private var anchorWindowResizeObserver: NSObjectProtocol?
-    private var pendingAnchorRelayoutWorkItem: DispatchWorkItem?
     private var isClosing: Bool = false
     private var animationGeneration: UInt64 = 0
-    private var lastAnchorPivot: CGPoint = CGPoint(x: 158, y: 260)
+    private var lockedClassicOriginX: CGFloat?
     private var lastAppliedShadowInset: CGFloat = 0
 
     internal var vibrancyMaskImageForTesting: NSImage? {
@@ -75,6 +72,10 @@ public final class FloatingPanelController {
 
     internal var contentContainerAppearanceNameForTesting: NSAppearance.Name? {
         surfaceHost.contentContainer.appearance?.name
+    }
+
+    internal var isVerticalScrollerEnabledForTesting: Bool {
+        scrollView.hasVerticalScroller
     }
 
     public var isShown: Bool {
@@ -116,7 +117,7 @@ public final class FloatingPanelController {
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.drawsBackground = false
         scroll.borderType = .noBorder
-        scroll.hasVerticalScroller = true
+        scroll.hasVerticalScroller = false
         scroll.hasHorizontalScroller = false
         scroll.autohidesScrollers = true
         scroll.scrollerStyle = .overlay
@@ -168,7 +169,6 @@ public final class FloatingPanelController {
     deinit {
         animationGeneration &+= 1
         removeEventMonitors()
-        removeAnchorWindowObservers()
     }
 
     /// Updates surface mode and Liquid Glass transparency live in O(1) without rebuilding content views.
@@ -189,6 +189,7 @@ public final class FloatingPanelController {
         animationGeneration &+= 1
         isClosing = false
         anchorButton = button
+        lockedClassicOriginX = nil
         let frontmost = NSWorkspace.shared.frontmostApplication
         if frontmost?.processIdentifier != ProcessInfo.processInfo.processIdentifier {
             previousFrontmostApp = frontmost
@@ -198,9 +199,18 @@ public final class FloatingPanelController {
 
         contentController.showDashboard(animated: false)
         lastAppliedShadowInset = contentController.transparentShadowInset
-        let finalFrame = computeFrame(relativeTo: button)
-        panel.setFrame(finalFrame, display: true)
-        panel.alphaValue = 1.0
+        let finalFrame = computeFrame(relativeTo: button, lockOriginX: true)
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+
+        // Animate at the NSWindow level so WindowServer composites NSGlassEffectView SDFs,
+        // NSVisualEffectView backdrop+maskImage, shadows, and foreground text as ONE atomic unit.
+        if reduceMotion {
+            panel.setFrame(finalFrame, display: true)
+        } else {
+            let startFrame = finalFrame.offsetBy(dx: 0, dy: 8)
+            panel.setFrame(startFrame, display: true)
+        }
+        panel.alphaValue = 0.0
 
         scrollView.contentView.scroll(to: .zero)
         scrollView.reflectScrolledClipView(scrollView.contentView)
@@ -211,35 +221,25 @@ public final class FloatingPanelController {
         panel.makeKeyAndOrderFront(nil)
         contentController.setPopoverVisible(true)
         installEventMonitors()
-        installAnchorWindowObservers(for: button)
 
-        // Compute exact pivot at top edge directly beneath the menu bar icon for Control Center spring bloom
-        let anchorPivot: CGPoint
-        if let buttonWindow = button.window {
-            let buttonScreen = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
-            let localX = min(finalFrame.width - 24, max(24, buttonScreen.midX - finalFrame.minX))
-            anchorPivot = CGPoint(x: localX, y: finalFrame.height)
-        } else {
-            anchorPivot = CGPoint(x: finalFrame.width / 2.0, y: finalFrame.height)
-        }
-        lastAnchorPivot = anchorPivot
-
-        AppleSpringMotion.animateControlCenterBloom(
-            view: surfaceHost.animationRootView,
-            pivot: anchorPivot,
-            staggeredModules: contentController.dashboardBloomModules
-        )
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = reduceMotion ? 0.10 : 0.18
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
+            panel.animator().alphaValue = 1.0
+            if !reduceMotion {
+                panel.animator().setFrame(finalFrame, display: true)
+            }
+        }, completionHandler: { [weak self] in
+            self?.panel.invalidateShadow()
+        })
     }
 
     internal func showForTesting() {
         animationGeneration &+= 1
         isClosing = false
+        lockedClassicOriginX = nil
         contentController.showDashboard(animated: false)
         lastAppliedShadowInset = contentController.transparentShadowInset
-        AppleSpringMotion.clearBloomAnimations(
-            on: surfaceHost.animationRootView,
-            modules: contentController.dashboardBloomModules
-        )
         panel.contentView?.layoutSubtreeIfNeeded()
         panel.alphaValue = 1.0
         panel.orderFrontRegardless()
@@ -257,7 +257,6 @@ public final class FloatingPanelController {
 
     private func close(restoreFocus: Bool) {
         removeEventMonitors()
-        removeAnchorWindowObservers()
         contentController.setPopoverVisible(false)
 
         let appToRestore = previousFrontmostApp
@@ -271,12 +270,9 @@ public final class FloatingPanelController {
         }
 
         // Only animate close when opened interactively (anchorButton != nil); headless unit tests dismiss synchronously
-        guard let button = anchorButton else {
-            AppleSpringMotion.clearBloomAnimations(
-                on: surfaceHost.animationRootView,
-                modules: contentController.dashboardBloomModules
-            )
+        guard anchorButton != nil else {
             panel.orderOut(nil)
+            lockedClassicOriginX = nil
             if restoreFocus, let appToRestore, !appToRestore.isTerminated {
                 appToRestore.activate(options: [])
             }
@@ -286,35 +282,31 @@ public final class FloatingPanelController {
         isClosing = true
         animationGeneration &+= 1
         let gen = animationGeneration
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let retractedFrame = panel.frame.offsetBy(dx: 0, dy: 6)
 
-        let pivot: CGPoint
-        if let buttonWindow = button.window {
-            let buttonScreen = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
-            let localX = min(panel.frame.width - 24, max(24, buttonScreen.midX - panel.frame.minX))
-            pivot = CGPoint(x: localX, y: panel.frame.height)
-        } else {
-            pivot = CGPoint(x: lastAnchorPivot.x, y: panel.frame.height)
-        }
-        lastAnchorPivot = pivot
-
-        let rootView = surfaceHost.animationRootView
-        AppleSpringMotion.animateControlCenterCollapse(view: rootView, pivot: pivot) { [weak self] in
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = reduceMotion ? 0.09 : 0.14
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.32, 0.0, 0.67, 0.0)
+            panel.animator().alphaValue = 0.0
+            if !reduceMotion {
+                panel.animator().setFrame(retractedFrame, display: true)
+            }
+        }, completionHandler: { [weak self] in
             guard let self, self.animationGeneration == gen else { return }
             self.isClosing = false
+            self.lockedClassicOriginX = nil
             self.panel.orderOut(nil)
-            AppleSpringMotion.clearBloomAnimations(
-                on: self.surfaceHost.animationRootView,
-                modules: self.contentController.dashboardBloomModules
-            )
+            self.panel.alphaValue = 1.0
             if restoreFocus, let appToRestore, !appToRestore.isTerminated {
                 appToRestore.activate(options: [])
             }
-        }
+        })
     }
 
     /// Transitions cleanly between Classic Frosted and Modular Liquid Glass with 0.00pt visible card shift:
     /// adjusts invisible shadow gutter frame synchronously (cards stay pixel-locked), then smoothly animates
-    /// ONLY the vertical height change (revealing/collapsing the transparency slider) + subtle material settle.
+    /// ONLY the vertical height change (revealing/collapsing the transparency slider) at the window level.
     private func handleAppearanceModeTransition() {
         let newShadowInset = contentController.transparentShadowInset
         let insetDelta = newShadowInset - lastAppliedShadowInset
@@ -322,7 +314,7 @@ public final class FloatingPanelController {
 
         guard panel.isVisible, !isClosing, let button = anchorButton else { return }
         let oldHeight = panel.frame.height
-        let targetFrame = computeFrame(relativeTo: button)
+        let targetFrame = computeFrame(relativeTo: button, lockOriginX: false)
 
         // Exact vertical inset difference: Liquid Glass (16 top + 26 bottom = 42) vs Classic (11 top + 12 bottom = 23) = ±19pt
         let verticalInsetDelta: CGFloat = insetDelta > 0 ? 19 : (insetDelta < 0 ? -19 : 0)
@@ -350,24 +342,6 @@ public final class FloatingPanelController {
         } else {
             panel.invalidateShadow()
         }
-
-        // Subtle crisp material settle (0.988 -> 1.0) with zero horizontal/vertical displacement
-        if !AppleSpringMotion.reduceMotion {
-            let animView = surfaceHost.animationRootView
-            animView.wantsLayer = true
-            if let layer = animView.layer, animView.bounds.width > 0, animView.bounds.height > 0 {
-                let startT = AppleSpringMotion.centeredScaleTransform(for: animView.bounds, scale: 0.988)
-                let settle = CASpringAnimation(keyPath: "transform")
-                settle.fromValue = NSValue(caTransform3D: startT)
-                settle.toValue = NSValue(caTransform3D: CATransform3DIdentity)
-                settle.mass = 0.75
-                settle.stiffness = 380
-                settle.damping = 26
-                settle.duration = max(0.22, settle.settlingDuration)
-                settle.isRemovedOnCompletion = true
-                layer.add(settle, forKey: "apple.mode.settle")
-            }
-        }
     }
 
     private func handlePageTransition(direction: PageTransitionDirection) {
@@ -377,8 +351,8 @@ public final class FloatingPanelController {
     }
 
     private func updateFrameIfVisible(animated: Bool) {
-        guard panel.isVisible, let button = anchorButton else { return }
-        let targetFrame = computeFrame(relativeTo: button)
+        guard panel.isVisible, !isClosing, let button = anchorButton else { return }
+        let targetFrame = computeFrame(relativeTo: button, lockOriginX: false)
         let deltaSize = max(
             abs(targetFrame.height - panel.frame.height),
             max(abs(targetFrame.width - panel.frame.width), abs(targetFrame.origin.x - panel.frame.origin.x))
@@ -395,7 +369,7 @@ public final class FloatingPanelController {
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let duration: TimeInterval = reduceMotion
             ? 0.11
-            : min(0.26, max(0.20, Double(deltaSize) / 560.0))
+            : min(0.24, max(0.18, Double(deltaSize) / 600.0))
 
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = duration
@@ -407,55 +381,7 @@ public final class FloatingPanelController {
         })
     }
 
-    /// Observes the status bar button window so when menu bar width changes (device toggle, layout switch,
-    /// or neighboring status items shifting), we coalesce NSStatusBar's multi-frame layout jitter and glide
-    /// the open panel smoothly to the settled anchor position with zero teleport or overshoot twitch.
-    private func installAnchorWindowObservers(for button: NSStatusBarButton) {
-        removeAnchorWindowObservers()
-        guard let buttonWindow = button.window else { return }
-        let center = NotificationCenter.default
-        anchorWindowMoveObserver = center.addObserver(
-            forName: NSWindow.didMoveNotification,
-            object: buttonWindow,
-            queue: .main
-        ) { [weak self] _ in
-            self?.scheduleAnimatedAnchorRelayout()
-        }
-        anchorWindowResizeObserver = center.addObserver(
-            forName: NSWindow.didResizeNotification,
-            object: buttonWindow,
-            queue: .main
-        ) { [weak self] _ in
-            self?.scheduleAnimatedAnchorRelayout()
-        }
-    }
-
-    private func scheduleAnimatedAnchorRelayout() {
-        pendingAnchorRelayoutWorkItem?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            self.pendingAnchorRelayoutWorkItem = nil
-            self.updateFrameIfVisible(animated: true)
-        }
-        pendingAnchorRelayoutWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.045, execute: work)
-    }
-
-    private func removeAnchorWindowObservers() {
-        pendingAnchorRelayoutWorkItem?.cancel()
-        pendingAnchorRelayoutWorkItem = nil
-        let center = NotificationCenter.default
-        if let observer = anchorWindowMoveObserver {
-            center.removeObserver(observer)
-            anchorWindowMoveObserver = nil
-        }
-        if let observer = anchorWindowResizeObserver {
-            center.removeObserver(observer)
-            anchorWindowResizeObserver = nil
-        }
-    }
-
-    private func computeFrame(relativeTo button: NSStatusBarButton) -> NSRect {
+    private func computeFrame(relativeTo button: NSStatusBarButton, lockOriginX: Bool) -> NSRect {
         guard let buttonWindow = button.window else { return panel.frame }
         let buttonFrameInScreen = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
         let screenFrame = (buttonWindow.screen ?? NSScreen.main)?.visibleFrame
@@ -467,17 +393,28 @@ public final class FloatingPanelController {
         let extraShadowGutter = contentController.transparentShadowInset
         let topGap = contentController.panelTopGap
 
-        // Compute canonical classic panel width (316pt = 292pt cards + 12pt classic padding on each side)
-        // first, then expand symmetrically by `extraShadowGutter` (14pt in Liquid Glass, 0pt in Classic).
-        // Guarantees 0.00pt horizontal & vertical card displacement across mode switches!
+        // Compute horizontal origin ONCE when opening and keep it locked while open so menu bar width
+        // fluctuations (Stats counters, device toggles, layout changes) never twitch the open panel.
         let classicWidth = PopoverContentViewController.preferredWidth
         let margin: CGFloat = 8
-        var classicOriginX = buttonFrameInScreen.midX - classicWidth / 2.0
-        classicOriginX = min(classicOriginX, screenFrame.maxX - classicWidth - margin)
-        classicOriginX = max(classicOriginX, screenFrame.minX + margin)
+        let classicOriginX: CGFloat
+        if !lockOriginX, let locked = lockedClassicOriginX {
+            classicOriginX = locked
+        } else {
+            var computed = buttonFrameInScreen.midX - classicWidth / 2.0
+            computed = min(computed, screenFrame.maxX - classicWidth - margin)
+            computed = max(computed, screenFrame.minX + margin)
+            lockedClassicOriginX = computed
+            classicOriginX = computed
+        }
 
         let originX = classicOriginX - extraShadowGutter
         let maxAvailableHeight = max(240, floor(buttonFrameInScreen.minY - screenFrame.minY + extraShadowGutter - margin - topGap))
+        let needsVerticalScroll = fittingHeight > (maxAvailableHeight + 1.0)
+        if scrollView.hasVerticalScroller != needsVerticalScroll {
+            scrollView.hasVerticalScroller = needsVerticalScroll
+        }
+
         let height = min(fittingHeight, maxAvailableHeight)
         let originY = max(screenFrame.minY - extraShadowGutter + margin, buttonFrameInScreen.minY - height - topGap)
         return NSRect(x: round(originX), y: round(originY), width: width, height: height)
