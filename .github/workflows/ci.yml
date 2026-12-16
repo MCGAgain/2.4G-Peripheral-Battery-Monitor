@@ -18,7 +18,7 @@ jobs:
         run: swift --version
 
       - name: Build, test, and package DMG
-        run: bash scripts/build-dmg.sh
+        run: bash scripts/ci-build.sh
 
       - name: Verify DMG artifact
         run: |
