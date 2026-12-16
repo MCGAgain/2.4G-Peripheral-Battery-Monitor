@@ -1254,7 +1254,7 @@ public final class PopoverContentViewController: NSViewController {
         managedDevicesStack.spacing = 7
         managedDevicesStack.translatesAutoresizingMaskIntoConstraints = false
 
-        let footnote = NSTextField(wrappingLabelWithString: "关闭菜单栏开关后仍可在面板内查看实时电量。")
+        let footnote = NSTextField(wrappingLabelWithString: "隐藏菜单栏图标后，面板内仍可见电量")
         footnote.font = .systemFont(ofSize: 10, weight: .regular)
         footnote.textColor = .secondaryLabelColor
         footnote.translatesAutoresizingMaskIntoConstraints = false
@@ -1791,7 +1791,7 @@ public final class PopoverContentViewController: NSViewController {
             let expCard = makeGroupedShareTargetsModule(
                 headerTitle: "实验性",
                 targets: ShareTargetID.experimentalTargets,
-                footnote: "需先打开对应软件并连接手机；OPPO 暂不支持文件夹。"
+                footnote: "需连接手机；OPPO 暂不支持文件夹"
             )
             shareTargetsStack.addArrangedSubview(expCard)
             expCard.widthAnchor.constraint(equalTo: shareTargetsStack.widthAnchor).isActive = true
@@ -1932,11 +1932,10 @@ public final class PopoverContentViewController: NSViewController {
         row.addArrangedSubview(spacer)
         row.addArrangedSubview(valueLabel)
 
-        var tips = ["今日活跃使用：\(snapshot.todayActiveSeconds >= 60 ? DeviceUsageFormatter.formatDuration(snapshot.todayActiveSeconds) : (snapshot.state == .online ? "不足 1 分钟" : "暂无记录"))"]
+        var tips = ["今日：\(snapshot.todayActiveSeconds >= 60 ? DeviceUsageFormatter.formatDuration(snapshot.todayActiveSeconds) : (snapshot.state == .online ? "< 1分钟" : "--"))"]
         if snapshot.yesterdayActiveSeconds >= 60 {
-            tips.append("昨日活跃使用：\(DeviceUsageFormatter.formatDuration(snapshot.yesterdayActiveSeconds))")
+            tips.append("昨日：\(DeviceUsageFormatter.formatDuration(snapshot.yesterdayActiveSeconds))")
         }
-        tips.append("仅基于设备在线状态 O(1) 统计，不监听键鼠输入")
         row.toolTip = tips.joined(separator: "\n")
 
         return row
@@ -2117,7 +2116,7 @@ public final class PopoverContentViewController: NSViewController {
             learningLabel.textColor = NSColor.labelColor.withAlphaComponent(0.64)
             learningLabel.alignment = .center
             stack.addArrangedSubview(learningLabel)
-            card.toolTip = "\(snapshot.descriptor.transportLabel) · \(snapshot.descriptor.usbIdentifier)\n收集到有效电量下降后将估算连续使用时长，跨日后自动估算实际待机时长"
+            card.toolTip = "\(snapshot.descriptor.transportLabel) · \(snapshot.descriptor.usbIdentifier)\n统计耗电中"
         }
 
         card.bodyContainer.addSubview(stack)

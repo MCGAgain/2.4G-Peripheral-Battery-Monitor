@@ -269,14 +269,14 @@ internal final class GlassSpecularOpticsLayer: CALayer {
         addSublayer(contactBorderLayer)
 
         crownLayer.cornerCurve = .continuous
-        crownLayer.locations = [0.00, 0.14, 0.34, 0.85, 1.00]
+        crownLayer.locations = [0.00, 0.14, 0.34, 0.86, 1.00]
         addSublayer(crownLayer)
 
         innerBevelMask.backgroundColor = NSColor.clear.cgColor
         innerBevelMask.borderColor = NSColor.white.cgColor
         innerBevelMask.cornerCurve = .continuous
         innerBevelGradient.cornerCurve = .continuous
-        innerBevelGradient.locations = [0.00, 0.24, 0.52, 0.78, 1.00]
+        innerBevelGradient.locations = [0.00, 0.22, 0.50, 0.78, 1.00]
         innerBevelGradient.mask = innerBevelMask
         addSublayer(innerBevelGradient)
 
@@ -284,7 +284,7 @@ internal final class GlassSpecularOpticsLayer: CALayer {
         outerRimMask.borderColor = NSColor.white.cgColor
         outerRimMask.cornerCurve = .continuous
         outerRimGradient.cornerCurve = .continuous
-        outerRimGradient.locations = [0.00, 0.24, 0.50, 0.76, 1.00]
+        outerRimGradient.locations = [0.00, 0.22, 0.50, 0.78, 1.00]
         outerRimGradient.mask = outerRimMask
         addSublayer(outerRimGradient)
     }
@@ -353,28 +353,28 @@ internal final class GlassSpecularOpticsLayer: CALayer {
             ? NSColor.black.withAlphaComponent(0.24)
             : NSColor.black.withAlphaComponent(lightContactAlpha)).cgColor
 
-        // Layer 2: Overhead skylight crown + bottom caustic meniscus
+        // Layer 2: Pure vertical top overhead skylight + symmetric bottom caustic bounce
         crownLayer.frame = localBounds
         crownLayer.cornerRadius = effectiveRadius
-        crownLayer.startPoint = CGPoint(x: 0.35, y: topY)
-        crownLayer.endPoint = CGPoint(x: 0.65, y: bottomY)
+        crownLayer.startPoint = CGPoint(x: 0.5, y: topY)
+        crownLayer.endPoint = CGPoint(x: 0.5, y: bottomY)
 
-        // Layer 3: Soft inner refraction bevel (inset 0.75pt behind outer specular rim)
+        // Layer 3: Soft inner refraction bevel (pure vertical top-and-bottom lighting, inset 0.75pt)
         let bevelInsetRect = localBounds.insetBy(dx: 0.75, dy: 0.75)
         innerBevelGradient.frame = localBounds
         innerBevelGradient.cornerRadius = effectiveRadius
-        innerBevelGradient.startPoint = CGPoint(x: 0.18, y: topY)
-        innerBevelGradient.endPoint = CGPoint(x: 0.82, y: bottomY)
+        innerBevelGradient.startPoint = CGPoint(x: 0.5, y: topY)
+        innerBevelGradient.endPoint = CGPoint(x: 0.5, y: bottomY)
         innerBevelMask.frame = bevelInsetRect
         innerBevelMask.cornerRadius = max(0, effectiveRadius - 0.75)
         innerBevelMask.borderWidth = tier.bevelWidth
 
-        // Layer 4: Crisp diagonal Fresnel specular rim (inset 0.5pt cleanly inside contact hairline)
+        // Layer 4: Crisp vertical top-and-bottom Fresnel specular rim (inset 0.5pt inside contact hairline)
         let rimInsetRect = localBounds.insetBy(dx: 0.5, dy: 0.5)
         outerRimGradient.frame = localBounds
         outerRimGradient.cornerRadius = effectiveRadius
-        outerRimGradient.startPoint = CGPoint(x: 0.10, y: topY)
-        outerRimGradient.endPoint = CGPoint(x: 0.90, y: bottomY)
+        outerRimGradient.startPoint = CGPoint(x: 0.5, y: topY)
+        outerRimGradient.endPoint = CGPoint(x: 0.5, y: bottomY)
         outerRimMask.frame = rimInsetRect
         outerRimMask.cornerRadius = max(0, effectiveRadius - 0.5)
         outerRimMask.borderWidth = tier.rimWidth
@@ -403,16 +403,16 @@ internal final class GlassSpecularOpticsLayer: CALayer {
         }
 
         crownLayer.colors = isDark
-            ? whiteColors([0.15, 0.045, 0.00, 0.00, 0.045], scale: crownGain)
-            : whiteColors([0.26, 0.08, 0.00, 0.00, 0.07], scale: crownGain)
+            ? whiteColors([0.16, 0.045, 0.00, 0.00, 0.06], scale: crownGain)
+            : whiteColors([0.28, 0.08, 0.00, 0.00, 0.09], scale: crownGain)
 
         innerBevelGradient.colors = isDark
-            ? whiteColors([0.22, 0.06, 0.015, 0.05, 0.15], scale: rimGain)
-            : whiteColors([0.42, 0.14, 0.04, 0.11, 0.28], scale: rimGain)
+            ? whiteColors([0.24, 0.055, 0.015, 0.045, 0.18], scale: rimGain)
+            : whiteColors([0.44, 0.13, 0.035, 0.10, 0.32], scale: rimGain)
 
         outerRimGradient.colors = isDark
-            ? whiteColors([0.66, 0.20, 0.09, 0.18, 0.44], scale: rimGain)
-            : whiteColors([0.86, 0.34, 0.16, 0.30, 0.60], scale: rimGain)
+            ? whiteColors([0.68, 0.18, 0.08, 0.16, 0.48], scale: rimGain)
+            : whiteColors([0.88, 0.30, 0.14, 0.28, 0.64], scale: rimGain)
 
         CATransaction.commit()
     }

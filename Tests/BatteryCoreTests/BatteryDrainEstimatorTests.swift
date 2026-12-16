@@ -439,14 +439,12 @@ final class BatteryDrainEstimatorTests: XCTestCase {
         )
         XCTAssertEqual(dual.compactContinuousLabel, "连续使用 约 14小时")
         XCTAssertEqual(dual.compactRealWorldLabel, "实际待机 约 17天")
-        XCTAssertTrue(dual.tooltipText.contains("连续使用时长"))
-        XCTAssertTrue(dual.tooltipText.contains("实际待机时长"))
-        XCTAssertTrue(dual.tooltipText.contains("4.5%/时"))
-        XCTAssertTrue(dual.tooltipText.contains("3.4%/天"))
+        XCTAssertEqual(dual.tooltipText, "连续使用：约 14小时 · 4.5%/时\n实际待机：约 17天 · 3.4%/天")
 
         let shortKB = BatteryDrainEstimate(drainRatePerHour: 8.0, remainingSeconds: 2 * 3600 + 30 * 60, isPaused: false)
         XCTAssertEqual(shortKB.compactContinuousLabel, "连续使用 约 2小时30分")
         XCTAssertNil(shortKB.compactRealWorldLabel)
+        XCTAssertEqual(shortKB.tooltipText, "连续使用：约 2小时30分 · 8.0%/时")
 
         let paused = BatteryDrainEstimate(
             drainRatePerHour: 4.5,
@@ -457,7 +455,9 @@ final class BatteryDrainEstimatorTests: XCTestCase {
         )
         XCTAssertEqual(paused.compactContinuousLabel, "连续使用 约 14小时")
         XCTAssertEqual(paused.compactRealWorldLabel, "实际待机 约 17天")
-        XCTAssertTrue(paused.tooltipText.contains("休眠中"))
+        XCTAssertEqual(paused.tooltipText, "连续使用：约 14小时 · 休眠\n实际待机：约 17天 · 3.4%/天")
+        XCTAssertFalse(paused.tooltipText.contains("已暂停计算"))
+        XCTAssertFalse(paused.tooltipText.contains("含日常待机"))
 
         let huge = BatteryDrainEstimate(
             drainRatePerHour: 0.02,

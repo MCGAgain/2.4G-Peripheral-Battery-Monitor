@@ -165,9 +165,9 @@ private final class DropTargetCardView: NSView {
 
         if targetID.isExperimental {
             if targetID == .oppoConnect {
-                toolTip = "实验性功能：通过 O+互联本机接口发送给当前已连接手机（仅支持单/多文件，暂不支持文件夹）"
+                toolTip = "实验性 · 暂不支持文件夹"
             } else {
-                toolTip = "实验性功能：通过 vivo 办公套件本机接口发送给已连接/可连接手机"
+                toolTip = "实验性 · 需连接手机"
             }
         } else {
             toolTip = nil

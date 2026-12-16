@@ -134,20 +134,18 @@ public struct BatteryDrainEstimate: Equatable, Sendable {
         return "统计耗电中"
     }
 
-    /// Detailed hover tooltip explaining continuous vs real-world standby measurements and pause state.
+    /// Concise hover tooltip showing continuous usage and real-world standby rates without filler wording.
     public var tooltipText: String {
         var lines: [String] = []
         if hasContinuousEstimate {
             if isPaused {
-                lines.append("连续使用时长：\(formattedRemainingTime)（休眠中，已暂停计算）")
+                lines.append("连续使用：\(formattedRemainingTime) · 休眠")
             } else {
-                lines.append("连续使用时长：\(formattedRemainingTime)（耗电约 \(formattedDrainRate)，仅计活跃时段）")
+                lines.append("连续使用：\(formattedRemainingTime) · \(formattedDrainRate)")
             }
         }
         if hasRealWorldEstimate {
-            lines.append("实际待机时长：\(formattedRealWorldDays)（日均约 \(formattedDailyDrainRate)，含日常待机）")
-        } else {
-            lines.append("实际待机时长：跨日电量更新后自动按天估算")
+            lines.append("实际待机：\(formattedRealWorldDays) · \(formattedDailyDrainRate)")
         }
         return lines.joined(separator: "\n")
     }
