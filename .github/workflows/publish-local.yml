@@ -1,0 +1,20 @@
+name: Publish verified local DMG
+on:
+  push:
+    branches: [publish-local-1.4.1]
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify local build and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "56aeaeeca61a2e615204dfa0612094a17a6dc91e4b58916bc11fa67a7e5e2873  BatteryMonitor-1.4.1-arm64.dmg" > BatteryMonitor-1.4.1-arm64.dmg.sha256
+          sha256sum -c BatteryMonitor-1.4.1-arm64.dmg.sha256
+          gh release create v1.4.1 BatteryMonitor-1.4.1-arm64.dmg BatteryMonitor-1.4.1-arm64.dmg.sha256 --target b892b10a5e080d6e7f933ff753141b46057077bf --title 'BatteryMonitor v1.4.1' --notes '优化 Liquid Glass 面板和按钮透明度、设备卡片显示与电池续航估算。适用于 Apple Silicon Mac。本地构建，使用临时签名，未经过 Apple 公证。'
