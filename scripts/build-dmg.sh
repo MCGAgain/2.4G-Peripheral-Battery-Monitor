@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_NAME="BatteryMonitor"
-VERSION="${VERSION:-1.4.0}"
+VERSION="${VERSION:-1.4.10}"
 BUNDLE_ID="io.github.batterymonitor.app"
 BUILD_DIR="$ROOT_DIR/build"
 DIST_DIR="$ROOT_DIR/dist"
@@ -12,28 +12,34 @@ DMG_PATH="$DIST_DIR/${APP_NAME}-${VERSION}-arm64.dmg"
 
 cd "$ROOT_DIR"
 
+SDK_VERSION="$(xcrun --sdk macosx --show-sdk-version)"
+export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+MIN_OS=27.3
+if [[ "${SDK_VERSION%%.*}" -lt 27 ]]; then
+    echo "macOS 27.3 SDK or later required" >&2
+    exit 1
+fi
+
 echo "==> 1. Running unit test suite..."
-swift test
+swift test --sdk "$SDKROOT"
 
 echo "==> 2. Building release arm64 binary..."
-swift build -c release --arch arm64
-BIN_PATH="$(swift build -c release --arch arm64 --show-bin-path)/${APP_NAME}"
-if [[ ! -x "$BIN_PATH" ]]; then
-    echo "Error: release binary not found at $BIN_PATH" >&2
+flags=(-c release --arch arm64 --sdk "$SDKROOT")
+swift build "${flags[@]}"
+BIN_PATH="$(swift build "${flags[@]}" --show-bin-path)/${APP_NAME}"
+BUILD_INFO=$(xcrun vtool -show-build "$BIN_PATH")
+LINKED_SDK=$(awk '$1 == "sdk" { print $2 }' <<< "$BUILD_INFO")
+LINKED_MIN=$(awk '$1 == "minos" { print $2 }' <<< "$BUILD_INFO")
+if [[ "$LINKED_SDK" != "$SDK_VERSION" || "$LINKED_MIN" != "$MIN_OS" ]]; then
+    echo "Unexpected link target: SDK $LINKED_SDK, macOS $LINKED_MIN" >&2
     exit 1
 fi
 
 echo "==> 3. Assembling ${APP_NAME}.app bundle..."
-rm -rf "$APP_BUNDLE"
+mkdir -p "$BUILD_DIR"
+APP_BUNDLE="$(mktemp -d "$BUILD_DIR/native.XXXXXXXX")/${APP_NAME}.app"
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
-cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/${APP_NAME}"
-chmod +x "$APP_BUNDLE/Contents/MacOS/${APP_NAME}"
-
-SDK_VERSION="$(xcrun --show-sdk-version)"
-echo "    Stamping Mach-O LC_BUILD_VERSION minos=13.0, sdk=${SDK_VERSION} via vtool (enables macOS 26+ Liquid Glass controls)"
-xcrun vtool -set-build-version macos 13.0 "${SDK_VERSION}" -replace \
-    -output "$APP_BUNDLE/Contents/MacOS/${APP_NAME}" \
-    "$APP_BUNDLE/Contents/MacOS/${APP_NAME}"
+install -m 755 "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/${APP_NAME}"
 
 cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -61,7 +67,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
     <key>CFBundleVersion</key>
     <string>1</string>
     <key>LSMinimumSystemVersion</key>
-    <string>13.0</string>
+    <string>${MIN_OS}</string>
     <key>LSUIElement</key>
     <true/>
     <key>NSHighResolutionCapable</key>
@@ -78,6 +84,14 @@ swift "$ROOT_DIR/scripts/generate-icon.swift" "$APP_BUNDLE/Contents/Resources/Ap
 echo "==> 5. Ad-hoc signing ${APP_NAME}.app..."
 codesign --force --deep --sign - "$APP_BUNDLE"
 codesign --verify --deep --strict "$APP_BUNDLE"
+
+if [[ "${PACKAGE_FORMAT:-dmg}" == zip ]]; then
+    mkdir -p "$DIST_DIR"
+    ZIP_PATH="$DIST_DIR/${APP_NAME}-${VERSION}-arm64.zip"
+    ditto -c -k --norsrc --keepParent "$APP_BUNDLE" "$ZIP_PATH"
+    unzip -tq "$ZIP_PATH"
+    exit 0
+fi
 
 echo "==> 6. Packaging ${DMG_PATH}..."
 mkdir -p "$DIST_DIR"

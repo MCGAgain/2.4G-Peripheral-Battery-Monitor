@@ -4,7 +4,7 @@ import PackageDescription
 let package = Package(
     name: "BatteryMonitor",
     platforms: [
-        .macOS(.v13)
+        .macOS("27.3")
     ],
     products: [
         .library(name: "BatteryCore", targets: ["BatteryCore"]),

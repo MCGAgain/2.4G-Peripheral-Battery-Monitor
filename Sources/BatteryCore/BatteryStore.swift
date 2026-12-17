@@ -1,6 +1,10 @@
 import Foundation
 
 public final class BatteryStore {
+    /// Match the midpoint of the existing Control Center transparency curve.
+    public static let defaultGlassTransparency = 0.50
+    public static let defaultBackdropBlur = 0.70
+
     private struct PersistedDevice: Codable {
         let descriptor: DeviceDescriptor
         let lastLevel: Int?
@@ -84,6 +88,7 @@ public final class BatteryStore {
         static let configuredShareTargets = "batterymonitor.configuredShareTargets"
         static let appearanceMode = "batterymonitor.appearanceMode"
         static let liquidGlassTransparency = "batterymonitor.liquidGlassTransparency"
+        static let backdropBlur = "batterymonitor.backdropBlur"
         static let legacyLiquidGlassIntensity = "batterymonitor.liquidGlassIntensity"
     }
 
@@ -103,6 +108,8 @@ public final class BatteryStore {
     private var _enabledShareTargets: Set<ShareTargetID>
     private var _appearanceMode: AppearanceMode
     private var _liquidGlassTransparency: Double
+    private var _backdropBlur: Double
+    public var onBackdropBlurChange: ((Double) -> Void)?
 
     public var onChange: (() -> Void)?
     public var onAppearanceChange: ((AppearanceMode, Double) -> Void)?
@@ -189,11 +196,13 @@ public final class BatteryStore {
             self._liquidGlassTransparency = min(1.0, max(0.0, defaults.double(forKey: Keys.liquidGlassTransparency)))
         } else if defaults.object(forKey: Keys.legacyLiquidGlassIntensity) != nil {
             let legacy = defaults.double(forKey: Keys.legacyLiquidGlassIntensity)
-            self._liquidGlassTransparency = legacy > 0.005 ? min(1.0, max(0.0, legacy)) : 0.75
+            self._liquidGlassTransparency = legacy > 0.005 ? min(1.0, max(0.0, legacy)) : Self.defaultGlassTransparency
         } else {
-            self._liquidGlassTransparency = 0.75
+            self._liquidGlassTransparency = Self.defaultGlassTransparency
         }
 
+        let blur = defaults.object(forKey: Keys.backdropBlur) as? Double ?? Self.defaultBackdropBlur
+        _backdropBlur = blur.isFinite ? min(1, max(0, blur)) : Self.defaultBackdropBlur
         loadCachedDevices(now: now)
     }
 
@@ -306,9 +315,23 @@ public final class BatteryStore {
         }
     }
 
-    /// Continuous Liquid Glass transparency (`0.0` higher-contrast tinted glass -> `1.0` pure maximum translucency)
-    /// while staying continuously on Apple's `.regular` blurred Liquid Glass with zero threshold cliff.
-    /// Emits `onAppearanceChange` (NOT `onChange`) for zero-churn 120fps live slider dragging.
+    /// Blend the desktop blur only; never signal device, layout or tint changes.
+    public var backdropBlur: Double {
+        get { lock.withLock { _backdropBlur } }
+        set {
+            guard newValue.isFinite else { return }
+            let value = min(1, max(0, newValue))
+            let changed = lock.withLock {
+                guard _backdropBlur != value else { return false }
+                _backdropBlur = value
+                defaults.set(value, forKey: Keys.backdropBlur)
+                return true
+            }
+            if changed { onBackdropBlurChange?(value) }
+        }
+    }
+
+    /// Original tint preference. Higher values mean less tint, not less blur.
     public var liquidGlassTransparency: Double {
         get {
             lock.lock()

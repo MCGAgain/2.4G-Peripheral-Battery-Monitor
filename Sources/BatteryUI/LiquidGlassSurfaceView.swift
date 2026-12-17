@@ -64,6 +64,156 @@ internal final class BorderedVibrancyView: NSVisualEffectView {
     }
 }
 
+/// Keep the desktop sampler outside AppKit's material group. The native glass
+/// controls composite above it and retain their own highlights and refraction.
+internal final class ControlCenterBackdrop: NSView {
+    static let clearBorder: CGFloat = 6
+    static let featherWidth: CGFloat = 20
+    static let gutter: CGFloat = clearBorder + featherWidth
+    let maskImage: NSImage?
+    private let group = CALayer()
+    private let edge = CALayer()
+    private var sampler: CALayer?
+    private var strength = CGFloat(BatteryStore.defaultBackdropBlur)
+    private var visibility: CGFloat = 1
+
+    func setStrength(_ value: Double) {
+        strength = CGFloat(min(1, max(0, value)))
+        refreshMaterial()
+    }
+
+    func setVisibility(_ fraction: CGFloat) {
+        visibility = min(1, max(0, fraction))
+        updateVisibility()
+    }
+
+    private func updateVisibility() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        sampler?.opacity = Float(visibility)
+        let hide = visibility == 0 || strength == 0 || sampler?.filters?.isEmpty != false
+        if isHidden != hide { isHidden = hide }
+        CATransaction.commit()
+    }
+
+    // The two private classes are optional. Fail clear instead of adding a
+    // tinted fallback material when this OS cannot sample behind the window.
+    private func installSampler() {
+        guard #available(macOS 26, *), let type = NSClassFromString("CABackdropLayer") as? CALayer.Type else { return }
+        let source = type.init()
+        let settings: [String: Any] = ["windowServerAware": true, "scale": 1.0,
+            "groupName": "BatteryMonitor." + UUID().uuidString, "bleedAmount": 48.0]
+        for key in settings.keys {
+            let setter = "set" + key.prefix(1).uppercased() + key.dropFirst() + ":"
+            guard source.responds(to: NSSelectorFromString(setter)) else { return }
+        }
+        source.setValuesForKeys(settings)
+        group.addSublayer(source)
+        sampler = source
+    }
+
+    func refreshMaterial() {
+        defer { updateVisibility() }
+        let factory = NSSelectorFromString("filterWithType:")
+        guard let sampler, strength > 0,
+              let cls = NSClassFromString("CAFilter") as? NSObject.Type, cls.responds(to: factory),
+              let filter = cls.perform(factory, with: "gaussianBlur")?.takeUnretainedValue() as? NSObject,
+              filter.responds(to: NSSelectorFromString("inputKeys")),
+              let inputs = filter.value(forKey: "inputKeys") as? [String],
+              inputs.contains("inputRadius"), inputs.contains("inputNormalizeEdges") else {
+            sampler?.filters = nil
+            return
+        }
+        // At 2x the reference transition spans about ten pixels. Reserve
+        // the upper slider range for deliberately diffuse backgrounds.
+        let extra = max(0, (strength - 0.70) / 0.30)
+        let radius = 3 * strength + 15 * extra * extra
+        filter.setValue(radius, forKey: "inputRadius")
+        filter.setValue(true, forKey: "inputNormalizeEdges")
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        sampler.filters = [filter]
+        CATransaction.commit()
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        group.frame = bounds
+        edge.frame = group.bounds
+        sampler?.frame = group.bounds
+        CATransaction.commit()
+    }
+
+    /// Clamp the whole material footprint, not just the visible card column.
+    /// Keep the same anchor in classic mode so switching doesn't move the cards.
+    static func originX(center: CGFloat, width: CGFloat, in screen: NSRect) -> CGFloat {
+        let margin = min(4, max(0, (screen.width - width) / 2))
+        return max(screen.minX + margin, min(center - width / 2, screen.maxX - width - margin))
+    }
+
+    // One reusable nine-slice image. Sample the distance to a rounded corner
+    // directly instead of overpainting thin, antialiased, nested outlines.
+    private static let featherMask = makeMask(topInset: 16)
+    private static let compactMask = makeMask(topInset: 8)
+
+    private static func makeMask(topInset: CGFloat) -> NSImage {
+        let inset = gutter + 20
+        let scale: CGFloat = 2
+        let extent = Int((inset * 2 + 2) * scale)
+        let size = NSSize(width: inset * 2 + 2, height: inset * 2 + 2)
+        let image = NSImage(size: size)
+        guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: extent, pixelsHigh: extent,
+            bitsPerSample: 8, samplesPerPixel: 2, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceWhite, bytesPerRow: 0, bitsPerPixel: 16),
+            let data = bitmap.bitmapData else { return image }
+        bitmap.size = size
+        let ramp = featherWidth / (topInset - clearBorder)
+        for y in 0..<extent {
+            let top = (CGFloat(y) + 0.5) / scale
+            let bottom = size.height - top
+            let dy = max(0, inset - min(bottom, clearBorder + (top - clearBorder) * ramp))
+            for x in 0..<extent {
+                let dx = max(0, inset - (CGFloat(min(x, extent - 1 - x)) + 0.5) / scale)
+                let distance = inset - hypot(dx, dy)
+                let t = max(0, min(1, (distance - clearBorder) / featherWidth))
+                // Smoothstep keeps the taper broad; no constant nonzero floor.
+                let alpha = UInt8((255 * t * t * (3 - 2 * t)).rounded())
+                let i = y * bitmap.bytesPerRow + x * 2
+                data[i] = alpha
+                data[i + 1] = alpha
+            }
+        }
+        image.addRepresentation(bitmap)
+        image.capInsets = NSEdgeInsets(top: inset, left: inset, bottom: inset, right: inset)
+        image.resizingMode = .stretch
+        return image
+    }
+
+    init(frame: NSRect, compact: Bool = false) {
+        let image = compact ? Self.compactMask : Self.featherMask
+        maskImage = image
+        super.init(frame: frame)
+        wantsLayer = true
+        let cap = image.capInsets.left / image.size.width
+        edge.contents = (image.representations.first as? NSBitmapImageRep)?.cgImage
+        edge.contentsScale = 2
+        edge.contentsCenter = CGRect(x: cap, y: cap, width: 1 - 2 * cap, height: 1 - 2 * cap)
+        group.mask = edge
+        layer?.addSublayer(group)
+        installSampler()
+        refreshMaterial()
+        needsLayout = true
+        autoresizingMask = [.width, .height]
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    // Transparent gaps still dismiss the panel through the host's mouseDown.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
 /// Transparent root surface mounted directly as `panel.contentView` in Liquid Glass mode.
 /// Keeping `appearance == nil` ensures live Light ↔ Dark updates propagate cleanly; overriding
 /// `mouseDown` / `rightMouseDown` catches clicks inside the transparent shadow halo or inter-card
@@ -76,6 +226,7 @@ internal final class TransparentSurfaceHostView: NSView {
         super.init(frame: frameRect)
         wantsLayer = true
         layer?.backgroundColor = NSColor.clear.cgColor
+
     }
 
     required init?(coder: NSCoder) {
@@ -148,11 +299,7 @@ internal enum GlassOpticsTier {
     }
 }
 
-/// Shared optical recipe for Apple Control Center Liquid Glass modules.
-/// Uses `.clear` (`1`, height-invariant optical glass with zero `.regular` tall-card luminance drop)
-/// across `0%–100%`, calibrated so default `75%` matches macOS Control Center (`0.315` Dark / `0.355` Light)
-/// with zero pure-desktop white washout, subtle rim gain (`0.70 -> 0.78`), and full
-/// `Increase Contrast` & `Reduce Transparency` calibration.
+/// Clear modules with a light foreground, independent of the window theme.
 internal enum ControlCenterGlassStyle {
     static var supportsNativeLiquidGlass: Bool {
         if #available(macOS 26.0, *) {
@@ -180,20 +327,11 @@ internal enum ControlCenterGlassStyle {
         return view
     }
 
-    /// Computes calibrated tint veil alpha across `0%–100%`:
-    /// - `t = 1.0` -> `0.255` Dark / `0.295` Light (sheerest, zero white washout)
-    /// - `t = 0.75` (default) -> `0.315` Dark / `0.355` Light (exact Control Center baseline)
-    /// - `t = 0.0` -> `0.495` Dark / `0.535` Light (smoked high-legibility glass)
-    static func tintAlpha(transparency: Double, isDark: Bool, increaseContrast: Bool) -> CGFloat {
-        let t = min(1.0, max(0.0, transparency))
-        let darkness = 1.0 - t
-        let floor: Double = isDark ? 0.255 : 0.295
-        let span: Double = 0.24
-        let raw = CGFloat(floor + darkness * span)
-        if increaseContrast {
-            return max(isDark ? 0.44 : 0.50, raw)
-        }
-        return raw
+    /// Neutral smoke on clear native glass. Keep the original slider endpoints.
+    static func tintAlpha(transparency: Double, increaseContrast: Bool) -> CGFloat {
+        let density = 1 - min(1, max(0, transparency))
+        let alpha = 0.065 + density * (0.51 - 0.08 * density)
+        return increaseContrast ? max(0.5, alpha) : alpha
     }
 
     /// Couples specular rim brilliance gently to transparency (`0.70` at 0% -> `0.76` at 75% -> `0.78` at 100%).
@@ -207,18 +345,8 @@ internal enum ControlCenterGlassStyle {
         glass.setValue(NSNumber(value: 1), forKey: "style")
 
         let increaseContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
-        glass.effectiveAppearance.performAsCurrentDrawingAppearance {
-            let isDark = glass.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            let alpha = tintAlpha(transparency: transparency, isDark: isDark, increaseContrast: increaseContrast)
-            if alpha <= 0.008 {
-                glass.setValue(nil, forKey: "tintColor")
-            } else {
-                let tint = isDark
-                    ? NSColor(white: 0.08, alpha: alpha)
-                    : NSColor(white: 0.98, alpha: alpha)
-                glass.setValue(tint, forKey: "tintColor")
-            }
-        }
+        let alpha = tintAlpha(transparency: transparency, increaseContrast: increaseContrast)
+        glass.setValue(NSColor(white: 0.08, alpha: alpha), forKey: "tintColor")
     }
 }
 
@@ -263,7 +391,7 @@ internal final class GlassSpecularOpticsLayer: CALayer {
         outerRimMask.borderColor = NSColor.white.cgColor
         outerRimMask.cornerCurve = .continuous
         outerRimGradient.cornerCurve = .continuous
-        outerRimGradient.locations = [0.00, 0.20, 0.50, 0.80, 1.00]
+        outerRimGradient.locations = [0.00, 0.12, 0.50, 0.88, 1.00]
         outerRimGradient.mask = outerRimMask
         addSublayer(outerRimGradient)
     }
@@ -355,9 +483,8 @@ internal final class GlassSpecularOpticsLayer: CALayer {
         }
 
         outerRimGradient.colors = isDark
-            ? whiteColors([0.28, 0.065, 0.025, 0.050, 0.18], scale: rimGain)
-            : whiteColors([0.52, 0.14, 0.06, 0.10, 0.34], scale: rimGain)
-
+            ? whiteColors([0.88, 0.10, 0.025, 0.08, 0.80], scale: rimGain)
+            : whiteColors([0.94, 0.14, 0.06, 0.10, 0.86], scale: rimGain)
         CATransaction.commit()
     }
 }
@@ -414,7 +541,7 @@ internal class AdaptiveGlassModuleView: NSView {
         interactiveGlass: Bool = false,
         opticsTier: GlassOpticsTier = .card,
         initialMode: AppearanceMode = .liquidGlass,
-        initialTransparency: Double = 0.75
+        initialTransparency: Double = BatteryStore.defaultGlassTransparency
     ) {
         self.glassCornerRadius = cornerRadius
         self.classicCornerRadius = classicCornerRadius
@@ -614,6 +741,10 @@ internal class AdaptiveGlassModuleView: NSView {
             NSLayoutConstraint.deactivate(classicBodyConstraints)
             classicBodyConstraints.removeAll()
 
+            // Only the foreground uses white labels. Native glass inherits the window appearance.
+            let name: NSAppearance.Name = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+                ? .accessibilityHighContrastDarkAqua : .darkAqua
+            if bodyContainer.appearance?.name != name { bodyContainer.appearance = NSAppearance(named: name) }
             glass.isHidden = false
             let currentContent = glass.value(forKey: "contentView") as? NSView
             if currentContent !== bodyContainer {
@@ -621,11 +752,7 @@ internal class AdaptiveGlassModuleView: NSView {
                 bodyContainer.translatesAutoresizingMaskIntoConstraints = false
                 glass.setValue(bodyContainer, forKey: "contentView")
             }
-            ControlCenterGlassStyle.configureGlass(
-                glass,
-                cornerRadius: glassCornerRadius,
-                transparency: currentTransparency
-            )
+            ControlCenterGlassStyle.configureGlass(glass, cornerRadius: glassCornerRadius, transparency: currentTransparency)
             layer?.backgroundColor = NSColor.clear.cgColor
             layer?.borderColor = NSColor.clear.cgColor
             layer?.borderWidth = 0
@@ -637,6 +764,7 @@ internal class AdaptiveGlassModuleView: NSView {
                 }
                 glass.isHidden = true
             }
+            bodyContainer.appearance = nil
             if bodyContainer.superview !== self {
                 bodyContainer.removeFromSuperview()
                 bodyContainer.translatesAutoresizingMaskIntoConstraints = false
@@ -658,6 +786,32 @@ internal class AdaptiveGlassModuleView: NSView {
     internal func didApplyAppearance() {}
 }
 
+/// NSAnimation can stop advancing when the display clock is unavailable.
+/// This is the sole transition clock, never scheduled while idle.
+private final class PanelVisibilityAnimation {
+    var update: ((CGFloat) -> Void)?
+    private var timer: Timer?
+
+    func start(duration: TimeInterval) {
+        let start = CACurrentMediaTime()
+        let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
+            let time = min(1, (CACurrentMediaTime() - start) / duration)
+            if time >= 1 { self.stop() }
+            self.update?(CGFloat(time))
+        }
+        self.timer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    func stop() {
+        timer?.invalidate()
+        timer = nil
+    }
+
+    deinit { stop() }
+}
+
 /// Manages a borderless floating `NSPanel`'s root surface under Approach A (Hybrid Native Architecture):
 ///
 /// - **Liquid Glass mode (macOS 26+)**: mounts plain `TransparentSurfaceHostView` (`panel.hasShadow = false`,
@@ -677,6 +831,11 @@ internal final class PanelSurfaceHost {
 
     let contentContainer: NSView
     let animationRootView: NSView
+    private let backdrop: ControlCenterBackdrop
+
+    func setBackdropBlur(_ amount: Double) {
+        backdrop.setStrength(amount)
+    }
 
     var onBackdropClick: (() -> Void)? {
         didSet {
@@ -697,6 +856,75 @@ internal final class PanelSurfaceHost {
     private var _mode: AppearanceMode
     private var _transparency: Double
     private var isApplyingSurface: Bool = false
+    private var transition: PanelVisibilityAnimation?
+
+    func cancelTransition() {
+        transition?.update = nil
+        transition?.stop()
+        transition = nil
+    }
+
+    func resetTransition() {
+        cancelTransition()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        animationRootView.layer?.transform = CATransform3DIdentity
+        CATransaction.commit()
+        // Leave a dismissed window transparent until it is presented again.
+        // Restoring alpha in the same turn as orderOut can flash the backdrop.
+        if let panel, panel.isVisible { panel.alphaValue = 1 }
+        backdrop.setVisibility(1)
+    }
+
+    /// One short-lived clock owns the entire window, including behind-window
+    /// effects. No animator proxy or separate layer completion can outlive it.
+    func animateVisibility(opening: Bool, pivot: CGPoint, targetFrame: NSRect? = nil,
+                           completion: @escaping () -> Void = {}) {
+        guard let panel else { return }
+        cancelTransition()
+        let glass = panel.contentView === transparentHostView
+        let reduce = AppleSpringMotion.reduceMotion
+        if glass { backdrop.refreshMaterial() }
+        let from = panel.alphaValue
+        let to: CGFloat = opening ? 1 : 0
+        let duration: TimeInterval = reduce ? 0.11 : (opening ? 0.235 : 0.175)
+        let animation = PanelVisibilityAnimation()
+        transition = animation
+        let origin = panel.frame.origin
+        let dest = targetFrame?.origin ?? NSPoint(x: origin.x, y: origin.y + (opening ? 0 : 14 * from))
+        animation.update = { [weak self, weak panel] time in
+            guard let self, let panel else { return }
+            let progress = opening ? 1 - pow(1 - time, 3) : time * time * (3 - 2 * time)
+            let visible = from + (to - from) * progress
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            // Same reversible progress as the window. In the last half of
+            // dismissal the sampler is off, even if glass loses key status.
+            if glass {
+                // Allow a full frame before halfway, including reduced motion.
+                let cutoff: CGFloat = reduce ? 0.75 : 0.66
+                let t = max(0, (visible - cutoff) / (1 - cutoff))
+                self.backdrop.setVisibility(t * t * (3 - 2 * t))
+            }
+            if glass && !reduce {
+                let anchor = CGPoint(x: pivot.x, y: self.animationRootView.bounds.height)
+                self.animationRootView.layer?.transform = AppleSpringMotion.pivotScaleTranslateTransform(
+                    pivot: anchor, scale: 0.915 + 0.085 * visible, dy: 4 * (1 - visible))
+            } else if !reduce {
+                // Move the intact frosted window, including its mask and shadow.
+                panel.setFrameOrigin(NSPoint(x: origin.x, y: origin.y + (dest.y - origin.y) * progress))
+            }
+            panel.alphaValue = visible
+            CATransaction.commit()
+            if time >= 1 {
+                self.transition?.update = nil
+                self.transition = nil
+                completion()
+            }
+        }
+        animation.update?(0)
+        animation.start(duration: duration)
+    }
 
     var mode: AppearanceMode { _mode }
     var transparency: Double { _transparency }
@@ -731,9 +959,11 @@ internal final class PanelSurfaceHost {
         panel: NSWindow,
         initialSize: NSSize,
         initialMode: AppearanceMode = .liquidGlass,
-        initialTransparency: Double = 0.75
+        initialTransparency: Double = BatteryStore.defaultGlassTransparency,
+        compactBackdrop: Bool = false
     ) {
         self.panel = panel
+        panel.animationBehavior = .none
         self._mode = initialMode
         self._transparency = min(1.0, max(0.0, initialTransparency))
 
@@ -751,6 +981,10 @@ internal final class PanelSurfaceHost {
         animRoot.layer?.masksToBounds = false
         self.animationRootView = animRoot
 
+        // The shared feather must move with the modules, not stay on the
+        // window as a sibling while the modules retract.
+        backdrop = ControlCenterBackdrop(frame: animRoot.bounds, compact: compactBackdrop)
+        animRoot.addSubview(backdrop)
         transparentHostView.addSubview(animRoot)
         NSLayoutConstraint.activate([
             animRoot.topAnchor.constraint(equalTo: transparentHostView.topAnchor),
@@ -787,6 +1021,7 @@ internal final class PanelSurfaceHost {
     }
 
     deinit {
+        cancelTransition()
         if let observer = accessibilityObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(observer)
             accessibilityObserver = nil
@@ -877,6 +1112,10 @@ internal final class PanelSurfaceHost {
         }
 
         if swappedContentView {
+            // A live accessibility change may replace the surface during
+            // dismissal. Finish the existing operation, including orderOut.
+            transition?.update?(1)
+            resetTransition()
             panel.contentView?.layoutSubtreeIfNeeded()
         }
         if swappedContentView || forceShadowInvalidation {

@@ -107,7 +107,7 @@ public final class FloatingPanelController {
     public init(
         contentViewController: PopoverContentViewController,
         initialAppearanceMode: AppearanceMode = .liquidGlass,
-        initialGlassTransparency: Double = 0.75
+        initialGlassTransparency: Double = BatteryStore.defaultGlassTransparency
     ) {
         self.contentController = contentViewController
 
@@ -134,6 +134,7 @@ public final class FloatingPanelController {
             initialTransparency: initialGlassTransparency
         )
 
+        surfaceHost.setBackdropBlur(contentViewController.backdropBlur)
         let scroll = NSScrollView(frame: initialRect)
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.drawsBackground = false
@@ -200,10 +201,14 @@ public final class FloatingPanelController {
 
     deinit {
         animationGeneration &+= 1
-        AppleSpringMotion.clearBloomAnimations(on: surfaceHost.animationRootView)
+        surfaceHost.resetTransition()
         removeEventMonitors()
         surfaceHost.onBackdropClick = nil
         surfaceHost.onDisplayOptionsChanged = nil
+    }
+
+    public func setBackdropBlur(_ amount: Double) {
+        surfaceHost.setBackdropBlur(amount)
     }
 
     /// Updates surface mode and Liquid Glass transparency live in O(1) without rebuilding content views.
@@ -244,23 +249,12 @@ public final class FloatingPanelController {
         let reduceMotion = AppleSpringMotion.reduceMotion
         let isGlass = surfaceHost.isUsingNativeLiquidGlassForTesting
 
-        if isGlass {
+        surfaceHost.cancelTransition()
+        if !wasClosing { panel.alphaValue = 0 }
+        if isGlass || reduceMotion {
             panel.setFrame(finalFrame, display: true)
-            if !wasClosing {
-                panel.alphaValue = 0.0
-            }
-        } else {
-            AppleSpringMotion.clearBloomAnimations(on: surfaceHost.animationRootView)
-            if reduceMotion {
-                panel.setFrame(finalFrame, display: true)
-            } else if wasClosing && panel.frame.size == finalFrame.size {
-                // Keep live mid-retract Y position so panel.animator().setFrame glides back smoothly
-            } else {
-                panel.setFrame(finalFrame.offsetBy(dx: 0, dy: 10), display: true)
-            }
-            if !wasClosing {
-                panel.alphaValue = 0.0
-            }
+        } else if !wasClosing || panel.frame.size != finalFrame.size {
+            panel.setFrame(finalFrame.offsetBy(dx: 0, dy: 16 * (1 - panel.alphaValue)), display: true)
         }
 
         scrollView.contentView.scroll(to: .zero)
@@ -273,37 +267,14 @@ public final class FloatingPanelController {
         contentController.setPopoverVisible(true)
         installEventMonitors()
 
-        if isGlass {
-            AppleSpringMotion.animateControlCenterBloom(
-                view: surfaceHost.animationRootView,
-                pivot: pivot,
-                interruptFromLive: wasClosing
-            )
-            NSAnimationContext.runAnimationGroup({ ctx in
-                ctx.duration = reduceMotion ? 0.11 : 0.14
-                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
-                panel.animator().alphaValue = 1.0
-            })
-        } else {
-            NSAnimationContext.runAnimationGroup({ ctx in
-                ctx.duration = reduceMotion ? 0.11 : 0.18
-                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
-                ctx.allowsImplicitAnimation = true
-                panel.animator().alphaValue = 1.0
-                if !reduceMotion {
-                    panel.animator().setFrame(finalFrame, display: true)
-                }
-            }, completionHandler: { [weak self] in
-                self?.panel.invalidateShadow()
-            })
-        }
+        surfaceHost.animateVisibility(opening: true, pivot: pivot, targetFrame: finalFrame)
     }
 
     internal func showForTesting() {
         animationGeneration &+= 1
         isClosing = false
         lockedClassicOriginX = nil
-        AppleSpringMotion.clearBloomAnimations(on: surfaceHost.animationRootView)
+        surfaceHost.resetTransition()
         contentController.showDashboard(animated: false)
         lastAppliedShadowInset = contentController.transparentShadowInset
         panel.contentView?.layoutSubtreeIfNeeded()
@@ -340,13 +311,14 @@ public final class FloatingPanelController {
     }
 
     private func close(restoreFocus: Bool) {
+        guard !isClosing else { return }
         removeEventMonitors()
         contentController.prepareForClose()
 
         let appToRestore = previousFrontmostApp
         previousFrontmostApp = nil
 
-        guard panel.isVisible, !isClosing else {
+        guard panel.isVisible else {
             contentController.setPopoverVisible(false)
             if restoreFocus, let appToRestore, !appToRestore.isTerminated {
                 appToRestore.activate(options: [])
@@ -357,7 +329,7 @@ public final class FloatingPanelController {
         // Only animate close when opened interactively (anchorButton != nil); headless unit tests dismiss synchronously
         guard anchorButton != nil else {
             contentController.setPopoverVisible(false)
-            AppleSpringMotion.clearBloomAnimations(on: surfaceHost.animationRootView)
+            surfaceHost.resetTransition()
             panel.orderOut(nil)
             lockedClassicOriginX = nil
             if restoreFocus, let appToRestore, !appToRestore.isTerminated {
@@ -369,46 +341,21 @@ public final class FloatingPanelController {
         isClosing = true
         animationGeneration &+= 1
         let gen = animationGeneration
-        let reduceMotion = AppleSpringMotion.reduceMotion
-        let isGlass = surfaceHost.isUsingNativeLiquidGlassForTesting
 
         let finishClose: () -> Void = { [weak self] in
             guard let self, self.animationGeneration == gen else { return }
             self.isClosing = false
             self.lockedClassicOriginX = nil
             self.panel.orderOut(nil)
-            AppleSpringMotion.clearBloomAnimations(on: self.surfaceHost.animationRootView)
-            self.panel.alphaValue = 1.0
+            self.surfaceHost.resetTransition()
             self.contentController.setPopoverVisible(false)
             if restoreFocus, let appToRestore, !appToRestore.isTerminated {
                 appToRestore.activate(options: [])
             }
         }
 
-        if isGlass {
-            let pivot = lastAnchorPivot ?? CGPoint(x: panel.frame.width / 2.0, y: panel.frame.height)
-            AppleSpringMotion.animateControlCenterCollapse(
-                view: surfaceHost.animationRootView,
-                pivot: pivot,
-                completion: finishClose
-            )
-            NSAnimationContext.runAnimationGroup({ ctx in
-                ctx.duration = reduceMotion ? 0.10 : 0.13
-                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
-                panel.animator().alphaValue = 0.0
-            })
-        } else {
-            let retractedFrame = panel.frame.offsetBy(dx: 0, dy: 8)
-            NSAnimationContext.runAnimationGroup({ ctx in
-                ctx.duration = reduceMotion ? 0.10 : 0.14
-                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
-                ctx.allowsImplicitAnimation = true
-                panel.animator().alphaValue = 0.0
-                if !reduceMotion {
-                    panel.animator().setFrame(retractedFrame, display: true)
-                }
-            }, completionHandler: finishClose)
-        }
+        let pivot = lastAnchorPivot ?? CGPoint(x: panel.frame.width / 2, y: panel.frame.height)
+        surfaceHost.animateVisibility(opening: false, pivot: pivot, completion: finishClose)
     }
 
     /// Transitions cleanly between Classic Frosted and Modular Liquid Glass with 0.00pt visible card shift:
@@ -423,8 +370,9 @@ public final class FloatingPanelController {
         let oldHeight = panel.frame.height
         let targetFrame = computeFrame(relativeTo: button, lockOriginX: false)
 
-        // Exact vertical inset difference: Liquid Glass (16 top + 26 bottom = 42) vs Classic (11 top + 12 bottom = 23) = ±19pt
-        let verticalInsetDelta: CGFloat = insetDelta > 0 ? 19 : (insetDelta < 0 ? -19 : 0)
+        // Bottom inset grows with the side gutters. The extra 5 pt at the
+        // top offsets the classic panel's gap below the menu bar.
+        let verticalInsetDelta = insetDelta + (insetDelta > 0 ? 5 : (insetDelta < 0 ? -5 : 0))
         let startHeight = max(160, oldHeight + verticalInsetDelta)
         let startFrame = NSRect(
             x: targetFrame.origin.x,
@@ -516,28 +464,27 @@ public final class FloatingPanelController {
 
         // Compute horizontal origin ONCE when opening and keep it locked while open so menu bar width
         // fluctuations (Stats counters, device toggles, layout changes) never twitch the open panel.
-        let classicWidth = PopoverContentViewController.preferredWidth
-        let margin: CGFloat = 8
+        let fullInset = ControlCenterBackdrop.gutter - PopoverContentViewController.classicPadding
+        let fullWidth = PopoverContentViewController.preferredWidth + 2 * fullInset
         let classicOriginX: CGFloat
         if !lockOriginX, let locked = lockedClassicOriginX {
             classicOriginX = locked
         } else {
-            var computed = buttonFrameInScreen.midX - classicWidth / 2.0
-            computed = min(computed, screenFrame.maxX - classicWidth - margin)
-            computed = max(computed, screenFrame.minX + margin)
-            lockedClassicOriginX = computed
-            classicOriginX = computed
+            classicOriginX = ControlCenterBackdrop.originX(center: buttonFrameInScreen.midX,
+                                                            width: fullWidth, in: screenFrame) + fullInset
+            lockedClassicOriginX = classicOriginX
         }
 
         let originX = classicOriginX - extraShadowGutter
-        let maxAvailableHeight = max(240, floor(buttonFrameInScreen.minY - screenFrame.minY + extraShadowGutter - margin - topGap))
+        let bottomLimit = screenFrame.minY + 4
+        let maxAvailableHeight = max(160, floor(buttonFrameInScreen.minY - bottomLimit - topGap))
         let needsVerticalScroll = fittingHeight > (maxAvailableHeight + 1.0)
         if scrollView.hasVerticalScroller != needsVerticalScroll {
             scrollView.hasVerticalScroller = needsVerticalScroll
         }
 
         let height = min(fittingHeight, maxAvailableHeight)
-        let originY = max(screenFrame.minY - extraShadowGutter + margin, buttonFrameInScreen.minY - height - topGap)
+        let originY = max(bottomLimit, buttonFrameInScreen.minY - height - topGap)
         return NSRect(x: round(originX), y: round(originY), width: width, height: height)
     }
 

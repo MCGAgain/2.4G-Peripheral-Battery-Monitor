@@ -318,10 +318,10 @@ private final class DropTargetCardView: NSView {
             }
         }
 
-        let targetIconScale: CGFloat = isPressed ? 0.94 : (emphasized ? 1.09 : (active ? 1.03 : 1.0))
+        let targetIconScale: CGFloat = isPressed ? 0.98 : (emphasized ? 1.09 : (active ? 1.03 : 1.0))
         if animated {
             if isPressed {
-                AppleSpringMotion.animateSquish(view: self, scale: 0.94)
+                AppleSpringMotion.animateSquish(view: self, scale: 0.97)
                 AppleSpringMotion.animateSquish(view: iconView, scale: targetIconScale)
             } else if emphasized {
                 AppleSpringMotion.animateRebound(view: self, toScale: 1.035, mass: 0.72, stiffness: 460, damping: 24.5, initialVelocity: 1.4)
@@ -478,7 +478,7 @@ public final class DropPanelController {
     }
 
     private var dropShadowGutter: CGFloat {
-        (surfaceHost.isUsingNativeLiquidGlassForTesting) ? 24 : 0
+        surfaceHost.isUsingNativeLiquidGlassForTesting ? ControlCenterBackdrop.gutter : 0
     }
     internal var vibrancyMaskImageForTesting: NSImage? { surfaceHost.classicMaskImageForTesting }
     internal var isUsingNativeLiquidGlassForTesting: Bool { surfaceHost.isUsingNativeLiquidGlassForTesting }
@@ -534,9 +534,11 @@ public final class DropPanelController {
             panel: panel,
             initialSize: initialRect.size,
             initialMode: store.appearanceMode,
-            initialTransparency: store.liquidGlassTransparency
+            initialTransparency: store.liquidGlassTransparency,
+            compactBackdrop: true
         )
         self.surfaceHost = surface
+        surface.setBackdropBlur(store.backdropBlur)
 
         let module = AdaptiveGlassModuleView(
             cornerRadius: 22,
@@ -577,6 +579,10 @@ public final class DropPanelController {
         wireCallbacks()
     }
 
+    public func setBackdropBlur(_ amount: Double) {
+        surfaceHost.setBackdropBlur(amount)
+    }
+
     /// Updates surface mode and Liquid Glass transparency live in O(1) to stay unified with the main panel.
     public func setAppearance(mode: AppearanceMode, transparency: Double) {
         surfaceHost.update(mode: mode, transparency: transparency)
@@ -594,7 +600,7 @@ public final class DropPanelController {
 
     deinit {
         animationGeneration &+= 1
-        AppleSpringMotion.clearBloomAnimations(on: surfaceHost.animationRootView)
+        surfaceHost.resetTransition()
         teardownActiveResources()
         pendingFileURLs.removeAll()
         panel.onCancel = nil
@@ -1022,6 +1028,7 @@ public final class DropPanelController {
         animationGeneration &+= 1
         let wasVisible = panel.isVisible && !isClosing
         let wasClosing = isClosing
+        if !wasVisible { surfaceHost.cancelTransition() }
         isClosing = false
         if !wasVisible {
             onWillOpen?()
@@ -1051,12 +1058,9 @@ public final class DropPanelController {
             let screenFrame = (buttonWindow.screen ?? NSScreen.main)?.visibleFrame
                 ?? NSScreen.screens.first?.visibleFrame
                 ?? .zero
-            let margin: CGFloat = 8
-            var originX = buttonFrameInScreen.midX - width / 2.0
-            originX = min(originX, screenFrame.maxX - (width - gutter) - margin)
-            originX = max(originX, screenFrame.minX - gutter + margin)
+            let originX = ControlCenterBackdrop.originX(center: buttonFrameInScreen.midX, width: width, in: screenFrame)
             let topGap: CGFloat = gutter > 0 ? 0 : 6
-            let originY = max(screenFrame.minY - gutter + margin, buttonFrameInScreen.minY - height - topGap)
+            let originY = max(screenFrame.minY + 4, buttonFrameInScreen.minY - height - topGap)
             let finalFrame = NSRect(x: round(originX), y: round(originY), width: width, height: height)
             targetFrame = finalFrame
 
@@ -1069,15 +1073,11 @@ public final class DropPanelController {
             } else if wasClosing && panel.frame.size == finalFrame.size {
                 // Keep live mid-retract Y so Classic Frosted glides back smoothly
             } else {
-                panel.setFrame(finalFrame.offsetBy(dx: 0, dy: 10), display: true)
+                panel.setFrame(finalFrame.offsetBy(dx: 0, dy: 16), display: true)
             }
         } else {
             lastAnchorPivot = CGPoint(x: size.width / 2.0, y: size.height)
             panel.setContentSize(size)
-        }
-
-        if !isGlass {
-            AppleSpringMotion.clearBloomAnimations(on: surfaceHost.animationRootView)
         }
 
         panel.contentView?.layoutSubtreeIfNeeded()
@@ -1097,31 +1097,8 @@ public final class DropPanelController {
         }
 
         if !wasVisible, button != nil {
-            if isGlass {
-                let pivot = lastAnchorPivot ?? CGPoint(x: panel.frame.width / 2.0, y: panel.frame.height)
-                AppleSpringMotion.animateControlCenterBloom(
-                    view: surfaceHost.animationRootView,
-                    pivot: pivot,
-                    interruptFromLive: wasClosing
-                )
-                NSAnimationContext.runAnimationGroup({ ctx in
-                    ctx.duration = reduceMotion ? 0.11 : 0.14
-                    ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
-                    panel.animator().alphaValue = 1.0
-                })
-            } else {
-                NSAnimationContext.runAnimationGroup({ ctx in
-                    ctx.duration = reduceMotion ? 0.11 : 0.18
-                    ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
-                    ctx.allowsImplicitAnimation = true
-                    panel.animator().alphaValue = 1.0
-                    if !reduceMotion, let finalFrame = targetFrame {
-                        panel.animator().setFrame(finalFrame, display: true)
-                    }
-                }, completionHandler: { [weak self] in
-                    self?.panel.invalidateShadow()
-                })
-            }
+            let pivot = lastAnchorPivot ?? CGPoint(x: panel.frame.width / 2, y: panel.frame.height)
+            surfaceHost.animateVisibility(opening: true, pivot: pivot, targetFrame: targetFrame)
         }
 
         installEventMonitors()
@@ -1149,7 +1126,7 @@ public final class DropPanelController {
 
         // Animate smoothly back into the menu bar anchor when opened from a real status bar button
         guard anchorButton != nil else {
-            AppleSpringMotion.clearBloomAnimations(on: surfaceHost.animationRootView)
+            surfaceHost.resetTransition()
             panel.orderOut(nil)
             if restoreFocus, let appToRestore, !appToRestore.isTerminated {
                 appToRestore.activate(options: [])
@@ -1160,44 +1137,19 @@ public final class DropPanelController {
         isClosing = true
         animationGeneration &+= 1
         let gen = animationGeneration
-        let reduceMotion = AppleSpringMotion.reduceMotion
-        let isGlass = surfaceHost.isUsingNativeLiquidGlassForTesting
 
         let finishClose: () -> Void = { [weak self] in
             guard let self, self.animationGeneration == gen else { return }
             self.isClosing = false
             self.panel.orderOut(nil)
-            AppleSpringMotion.clearBloomAnimations(on: self.surfaceHost.animationRootView)
-            self.panel.alphaValue = 1.0
+            self.surfaceHost.resetTransition()
             if restoreFocus, let appToRestore, !appToRestore.isTerminated {
                 appToRestore.activate(options: [])
             }
         }
 
-        if isGlass {
-            let pivot = lastAnchorPivot ?? CGPoint(x: panel.frame.width / 2.0, y: panel.frame.height)
-            AppleSpringMotion.animateControlCenterCollapse(
-                view: surfaceHost.animationRootView,
-                pivot: pivot,
-                completion: finishClose
-            )
-            NSAnimationContext.runAnimationGroup({ ctx in
-                ctx.duration = reduceMotion ? 0.10 : 0.13
-                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
-                panel.animator().alphaValue = 0.0
-            })
-        } else {
-            let retractedFrame = panel.frame.offsetBy(dx: 0, dy: 8)
-            NSAnimationContext.runAnimationGroup({ ctx in
-                ctx.duration = reduceMotion ? 0.10 : 0.14
-                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
-                ctx.allowsImplicitAnimation = true
-                panel.animator().alphaValue = 0.0
-                if !reduceMotion {
-                    panel.animator().setFrame(retractedFrame, display: true)
-                }
-            }, completionHandler: finishClose)
-        }
+        let pivot = lastAnchorPivot ?? CGPoint(x: panel.frame.width / 2, y: panel.frame.height)
+        surfaceHost.animateVisibility(opening: false, pivot: pivot, completion: finishClose)
     }
 
     // MARK: - Drag Grace Handoff & Watchdog

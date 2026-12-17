@@ -24,7 +24,6 @@ internal enum AppleSpringMotion {
     private static let scaleAnimationKey = "apple.spring.scale"
     private static let pageSlideAnimationKey = "apple.page.slide"
     private static let pageFadeAnimationKey = "apple.page.fade"
-    private static let bloomTransformKey = "apple.bloom.transform"
     private static let headerPopTransformKey = "apple.header.pop.transform"
     private static let headerPopOpacityKey = "apple.header.pop.opacity"
     private static let sliderRevealKey = "apple.slider.reveal"
@@ -36,7 +35,7 @@ internal enum AppleSpringMotion {
     /// Distance-adaptive Control Center duration shared by panel height morph and page slide.
     static func sharedNavigationDuration(forHeightDelta delta: CGFloat) -> TimeInterval {
         if reduceMotion { return 0.12 }
-        return min(0.26, max(0.20, 0.18 + Double(abs(delta)) / 1100.0))
+        return min(0.30, 0.245 + Double(abs(delta)) / 1800.0)
     }
 
     static func centeredScaleTransform(for bounds: CGRect, scale: CGFloat) -> CATransform3D {
@@ -58,102 +57,6 @@ internal enum AppleSpringMotion {
         t = CATransform3DScale(t, scale, scale, 1.0)
         t = CATransform3DTranslate(t, -pivot.x, -pivot.y, 0)
         return t
-    }
-
-    /// Unified Apple macOS 27 Control Center spring bloom emerging directly from the clicked
-    /// menu bar icon pivot (`scale 0.915, dy +4 -> Identity`, damping ratio `ζ ≈ 0.88`, zero overshoot clip).
-    /// Opacity is driven atomically at the `NSWindow` level (`panel.animator().alphaValue`).
-    static func animateControlCenterBloom(
-        view: NSView,
-        pivot: CGPoint,
-        interruptFromLive: Bool = false
-    ) {
-        view.wantsLayer = true
-        guard let layer = view.layer else { return }
-
-        let fromTransform: CATransform3D
-        if interruptFromLive, let live = layer.presentation()?.transform {
-            fromTransform = live
-        } else {
-            fromTransform = pivotScaleTranslateTransform(pivot: pivot, scale: 0.915, dy: 4.0)
-        }
-
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        layer.removeAnimation(forKey: bloomTransformKey)
-        layer.transform = CATransform3DIdentity
-        layer.opacity = 1.0
-        CATransaction.commit()
-
-        guard !reduceMotion else { return }
-
-        let spring = CASpringAnimation(keyPath: "transform")
-        spring.fromValue = NSValue(caTransform3D: fromTransform)
-        spring.toValue = NSValue(caTransform3D: CATransform3DIdentity)
-        spring.mass = 0.80
-        spring.stiffness = 505
-        spring.damping = 35.4 // ζ ≈ 0.88 -> crisp settle with zero shadow-clipping overshoot
-        spring.initialVelocity = 0.0
-        spring.duration = max(0.26, spring.settlingDuration)
-        spring.isRemovedOnCompletion = true
-        layer.add(spring, forKey: bloomTransformKey)
-    }
-
-    /// Symmetric Apple Control Center collapse retracting cleanly back into the menu bar anchor.
-    /// Uses snappy `ease-out` (`(0.23, 1, 0.32, 1)`, `0.15s`) — NEVER sluggish `ease-in` — and sets
-    /// the final model transform before committing so zero 1-frame flash occurs before `orderOut`.
-    /// Opacity is driven atomically at the `NSWindow` level (`panel.animator().alphaValue`).
-    static func animateControlCenterCollapse(
-        view: NSView,
-        pivot: CGPoint,
-        completion: @escaping () -> Void
-    ) {
-        view.wantsLayer = true
-        guard let layer = view.layer else {
-            completion()
-            return
-        }
-
-        if reduceMotion {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            layer.removeAnimation(forKey: bloomTransformKey)
-            layer.transform = CATransform3DIdentity
-            CATransaction.commit()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.10, execute: completion)
-            return
-        }
-
-        let fromTransform = layer.presentation()?.transform ?? layer.transform
-        let endTransform = pivotScaleTranslateTransform(pivot: pivot, scale: 0.92, dy: 4.0)
-        let timing = CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
-
-        CATransaction.begin()
-        CATransaction.setCompletionBlock(completion)
-        CATransaction.setDisableActions(true)
-        layer.removeAnimation(forKey: bloomTransformKey)
-        layer.transform = endTransform
-        CATransaction.setDisableActions(false)
-
-        let scaleAnim = CABasicAnimation(keyPath: "transform")
-        scaleAnim.fromValue = NSValue(caTransform3D: fromTransform)
-        scaleAnim.toValue = NSValue(caTransform3D: endTransform)
-        scaleAnim.duration = 0.15
-        scaleAnim.timingFunction = timing
-        scaleAnim.isRemovedOnCompletion = true
-        layer.add(scaleAnim, forKey: bloomTransformKey)
-        CATransaction.commit()
-    }
-
-    static func clearBloomAnimations(on view: NSView) {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        if let layer = view.layer {
-            layer.removeAnimation(forKey: bloomTransformKey)
-            layer.transform = CATransform3DIdentity
-            layer.opacity = 1.0
-        }
-        CATransaction.commit()
     }
 
     /// Tactile elastic compression on pointer press.
@@ -206,7 +109,9 @@ internal enum AppleSpringMotion {
             return
         }
 
-        let fromTransform = layer.presentation()?.transform ?? layer.transform
+        let live = layer.presentation()?.transform ?? layer.transform
+        // A tap can end before Core Animation presents its first pressed frame.
+        let fromTransform = live.m11 >= 0.999 && layer.transform.m11 < 1 ? layer.transform : live
         if CATransform3DEqualToTransform(fromTransform, targetTransform) {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
@@ -250,6 +155,7 @@ internal enum AppleSpringMotion {
         titleView: NSView?,
         direction: PageTransitionDirection,
         slideDistance: CGFloat = 18.0,
+        heightDelta: CGFloat = 0,
         duration: TimeInterval = 0.22
     ) {
         clearPageAnimations(on: titleView.map { [view, $0] } ?? [view])
@@ -275,9 +181,18 @@ internal enum AppleSpringMotion {
         let sharedCurve = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
         let dx: CGFloat = (direction == .forward) ? slideDistance : -slideDistance
 
-        let slide = CABasicAnimation(keyPath: "transform.translation.x")
-        slide.fromValue = dx
-        slide.toValue = CGFloat(0.0)
+        // A single transform keeps the upper edge under the title as the
+        // window changes height. Width and height approach 1 monotonically.
+        let widthScale: CGFloat = direction == .forward ? 0.925 : 0.945
+        let heightScale = 1 - min(0.085, max(-0.055, heightDelta / max(1, view.bounds.height) * 0.14))
+        let pivotX = (0.5 - contentLayer.anchorPoint.x) * view.bounds.width
+        let pivotY = ((view.isFlipped ? 0 : 1) - contentLayer.anchorPoint.y) * view.bounds.height
+        var source = CATransform3DMakeScale(widthScale, heightScale, 1)
+        source.m41 = dx + pivotX * (1 - widthScale)
+        source.m42 = pivotY * (1 - heightScale)
+        let slide = CABasicAnimation(keyPath: "transform")
+        slide.fromValue = NSValue(caTransform3D: source)
+        slide.toValue = NSValue(caTransform3D: CATransform3DIdentity)
         slide.duration = duration
         slide.timingFunction = sharedCurve
         slide.isRemovedOnCompletion = true
@@ -295,7 +210,7 @@ internal enum AppleSpringMotion {
             let titleSlide = CABasicAnimation(keyPath: "transform.translation.x")
             titleSlide.fromValue = (direction == .forward) ? CGFloat(10.0) : CGFloat(-10.0)
             titleSlide.toValue = CGFloat(0.0)
-            titleSlide.duration = 0.20
+            titleSlide.duration = duration
             titleSlide.timingFunction = sharedCurve
             titleSlide.isRemovedOnCompletion = true
             titleLayer.add(titleSlide, forKey: pageSlideAnimationKey)
@@ -414,7 +329,7 @@ internal final class GlassActionButton: AdaptiveGlassModuleView {
         pointSize: CGFloat = 12,
         weight: NSFont.Weight = .medium,
         glassEnabled: Bool = true,
-        initialTransparency: Double = 0.75,
+        initialTransparency: Double = BatteryStore.defaultGlassTransparency,
         target: AnyObject?,
         action: Selector?
     ) {
@@ -468,7 +383,7 @@ internal final class GlassActionButton: AdaptiveGlassModuleView {
         weight: NSFont.Weight = .medium,
         isAccent: Bool = false,
         glassEnabled: Bool = true,
-        initialTransparency: Double = 0.75,
+        initialTransparency: Double = BatteryStore.defaultGlassTransparency,
         target: AnyObject?,
         action: Selector?
     ) {
@@ -605,6 +520,11 @@ internal final class GlassActionButton: AdaptiveGlassModuleView {
             : (isUsingModuleGlassForTesting ? .labelColor : .secondaryLabelColor)
         iconView?.contentTintColor = fgColor
         titleLabel?.textColor = fgColor
+    }
+
+    // The image, title and native glass are decoration, not separate controls.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        super.hitTest(point) == nil ? nil : self
     }
 
     override func mouseEntered(with event: NSEvent) {

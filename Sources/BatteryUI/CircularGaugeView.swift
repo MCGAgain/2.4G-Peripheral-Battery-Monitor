@@ -14,8 +14,6 @@ public final class CircularGaugeView: NSView {
     private var animationsEnabled: Bool = false
 
     private let pulseLayer = CAShapeLayer()
-    private var swapTimer: Timer?
-    private var displayedLevelOverride: Int?
 
     public override var intrinsicContentSize: NSSize {
         NSSize(width: 64, height: 64)
@@ -46,9 +44,9 @@ public final class CircularGaugeView: NSView {
         self.state = state
         self.isCharging = isCharging
         self.isWired = isWired
-        if changed {
-            needsDisplay = true
-        }
+        guard changed else { return }
+        needsDisplay = true
+        pulseLayer.removeAnimation(forKey: "swapSweep")
         syncChargingPulse()
     }
 
@@ -57,6 +55,7 @@ public final class CircularGaugeView: NSView {
     }
 
     public func setAnimationsActive(_ active: Bool) {
+        guard active != animationsEnabled else { return }
         animationsEnabled = active
         if !active {
             stopAllAnimations()
@@ -65,41 +64,38 @@ public final class CircularGaugeView: NSView {
         }
     }
 
-    /// Plays a one-shot 0.6s arc sweep from old battery level to new battery level when
-    /// a dry-cell mouse receives a fresh battery while the popover is open.
+    /// Sweep a highlight over just the gained arc. The static gauge already
+    /// shows the actual reading; no timer or per-frame text rasterization.
     public func playBatterySwapSweep(from oldLevel: Int, to newLevel: Int) {
-        swapTimer?.invalidate()
-        swapTimer = nil
-        guard animationsEnabled else {
-            displayedLevelOverride = nil
-            needsDisplay = true
-            return
-        }
-
-        let totalSteps = 12
-        var step = 0
-        displayedLevelOverride = oldLevel
-        needsDisplay = true
-
-        swapTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] timer in
-            guard let self else {
-                timer.invalidate()
-                return
-            }
-            step += 1
-            if step >= totalSteps {
-                self.displayedLevelOverride = nil
-                self.needsDisplay = true
-                timer.invalidate()
-                self.swapTimer = nil
-                return
-            }
-            let t = Double(step) / Double(totalSteps)
-            let eased = 1.0 - pow(1.0 - t, 3.0) // smooth ease-out
-            let value = Int(round(Double(oldLevel) + Double(newLevel - oldLevel) * eased))
-            self.displayedLevelOverride = value
-            self.needsDisplay = true
-        }
+        guard animationsEnabled, window != nil, !AppleSpringMotion.reduceMotion,
+              !isCharging, state == .online, newLevel > oldLevel, level == newLevel else { return }
+        let radius = min(bounds.width, bounds.height) / 2 - 4.5
+        guard radius > 4 else { return }
+        let path = CGMutablePath()
+        path.addArc(center: CGPoint(x: bounds.midX, y: bounds.midY), radius: radius,
+                    startAngle: .pi / 2 - CGFloat(oldLevel) * .pi / 50,
+                    endAngle: .pi / 2 - CGFloat(newLevel) * .pi / 50, clockwise: true)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        pulseLayer.path = path
+        pulseLayer.lineWidth = 6
+        pulseLayer.strokeColor = NSColor.controlAccentColor.cgColor
+        pulseLayer.opacity = 0
+        pulseLayer.isHidden = false
+        CATransaction.commit()
+        let sweep = CABasicAnimation(keyPath: "strokeEnd")
+        sweep.fromValue = 0
+        sweep.toValue = 1
+        sweep.duration = 0.38
+        sweep.fillMode = .forwards
+        let fade = CAKeyframeAnimation(keyPath: "opacity")
+        fade.values = [0.85, 0.85, 0]
+        fade.keyTimes = [0, 0.65, 1]
+        fade.duration = 0.55
+        let group = CAAnimationGroup()
+        group.animations = [sweep, fade]
+        group.duration = fade.duration
+        pulseLayer.add(group, forKey: "swapSweep")
     }
 
     public override func layout() {
@@ -123,15 +119,13 @@ public final class CircularGaugeView: NSView {
     }
 
     private func stopAllAnimations() {
-        swapTimer?.invalidate()
-        swapTimer = nil
-        displayedLevelOverride = nil
         pulseLayer.removeAllAnimations()
         pulseLayer.isHidden = true
     }
 
     private func syncChargingPulse() {
-        let shouldPulse = animationsEnabled && window != nil && state == .online && isCharging
+        guard pulseLayer.animation(forKey: "swapSweep") == nil else { return }
+        let shouldPulse = animationsEnabled && window != nil && state == .online && isCharging && !AppleSpringMotion.reduceMotion
         guard shouldPulse else {
             pulseLayer.removeAllAnimations()
             pulseLayer.isHidden = true
@@ -149,8 +143,7 @@ public final class CircularGaugeView: NSView {
         let radius = min(bounds.width, bounds.height) / 2.0 - lineWidth
         guard radius > 4 else { return }
 
-        let rawLevel = displayedLevelOverride ?? level
-        let displayLevel = max(1, min(100, rawLevel ?? 100))
+        let displayLevel = max(1, min(100, level ?? 100))
         let fraction = CGFloat(displayLevel) / 100.0
         let startAngle = CGFloat.pi / 2.0
         let endAngle = startAngle - (.pi * 2.0 * fraction)
@@ -162,6 +155,7 @@ public final class CircularGaugeView: NSView {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             pulseLayer.strokeColor = NSColor.labelColor.withAlphaComponent(0.32).cgColor
         }
+        pulseLayer.opacity = 0
         pulseLayer.isHidden = false
 
         if pulseLayer.animation(forKey: "chargingBreath") == nil {
@@ -170,7 +164,7 @@ public final class CircularGaugeView: NSView {
             breath.toValue = 0.85
             breath.duration = 1.6
             breath.autoreverses = true
-            breath.repeatCount = .infinity
+            breath.repeatCount = 1
             breath.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             pulseLayer.add(breath, forKey: "chargingBreath")
         }
@@ -191,7 +185,7 @@ public final class CircularGaugeView: NSView {
         let radius = min(bounds.width, bounds.height) / 2.0 - lineWidth
         let groupAlpha: CGFloat = (state == .online) ? 1.0 : 0.42
         let showCharging = (state == .online && isCharging)
-        let displayLevel: Int? = (state == .disconnected) ? nil : (displayedLevelOverride ?? level)
+        let displayLevel: Int? = (state == .disconnected) ? nil : level
         let arcLevel: Int? = displayLevel ?? (showCharging ? 100 : nil)
 
         // Track ring (lifted to 0.18 in Dark Mode for crisp contrast over live blurred glass)

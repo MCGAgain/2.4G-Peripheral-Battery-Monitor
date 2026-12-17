@@ -133,6 +133,8 @@ final class PopoverAndIntegrationsTests: XCTestCase {
         // An odd number of backing pixels cannot be split evenly across two cards.
         let pixelWidth = vc.view.convertFromBacking(NSSize(width: 1, height: 1)).width
         XCTAssertEqual(cards[0].frame.width, cards[1].frame.width, accuracy: pixelWidth)
+        XCTAssertEqual(cards[0].frame.width, 140, accuracy: pixelWidth)
+        XCTAssertEqual(abs(cards[1].frame.midX - cards[0].frame.midX), 152, accuracy: pixelWidth)
         XCTAssertEqual(cards[0].frame.size.height, cards[1].frame.size.height, accuracy: 0.5)
         XCTAssertEqual(cards[0].frame.origin.y, cards[1].frame.origin.y, accuracy: 0.5)
         panel.close()
@@ -168,7 +170,8 @@ final class PopoverAndIntegrationsTests: XCTestCase {
         XCTAssertTrue(rootTexts.contains("菜单栏与外观"), "Settings root should show appearance entry")
         XCTAssertTrue(rootTexts.contains("隔空快传"), "Settings root should show Quick Drop entry")
         XCTAssertTrue(rootTexts.contains("同步到 macOS 电池小组件"), "Settings root should include macOS Batteries widget sync toggle")
-        XCTAssertLessThan(vc.fittingHeight(), 420, "Compact 2-level Settings root must fit without scrolling")
+        // Measure card content independently from the transparent feather.
+        XCTAssertLessThan(vc.fittingHeight() - vc.transparentShadowInset, 420, "Compact 2-level Settings root must fit without scrolling")
 
         vc.showDevicesSettings()
         vc.reloadData()
@@ -313,6 +316,94 @@ final class PopoverAndIntegrationsTests: XCTestCase {
         XCTAssertEqual(deliveredTitles.count, 3)
     }
 
+    func testMountedRefreshButtonActuallyCompressesOvershootsAndSettles() throws {
+        try XCTSkipIf(AppleSpringMotion.reduceMotion)
+        var refreshes = 0
+        let vc = PopoverContentViewController(store: makeIsolatedStore(), onRefresh: { refreshes += 1 },
+            onToggleLoginItem: { _ in false }, loginItemStatus: { (false, nil) }, onQuit: {})
+        let panel = FloatingPanelController(contentViewController: vc)
+        panel.showForTesting()
+        defer { panel.close() }
+        func refresh(in root: NSView) -> GlassActionButton? {
+            if let button = root as? GlassActionButton, button.accessibilityLabel() == "刷新" { return button }
+            return root.subviews.lazy.compactMap { refresh(in: $0) }.first
+        }
+        let button = try XCTUnwrap(refresh(in: vc.view))
+        let window = try XCTUnwrap(button.window)
+        let layer = try XCTUnwrap(button.layer)
+        let point = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+        func event(_ type: NSEvent.EventType) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        }
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.08))
+        let hit = try XCTUnwrap(window.contentView?.hitTest(point))
+        XCTAssertTrue(hit === button, "Refresh icon should route presses to its glass control")
+        hit.mouseDown(with: try event(.leftMouseDown))
+        hit.mouseUp(with: try event(.leftMouseUp))
+        XCTAssertEqual(refreshes, 1)
+        CATransaction.flush()
+        var scales: [CGFloat] = []
+        let end = CACurrentMediaTime() + 0.42
+        while CACurrentMediaTime() < end {
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.008))
+            if let live = layer.presentation() { scales.append(live.transform.m11) }
+        }
+        print("Mounted button min, max, end:", scales.min() ?? 0, scales.max() ?? 0, scales.last ?? 0)
+        XCTAssertEqual(try XCTUnwrap(scales.min()), 0.94, accuracy: 0.012)
+        // The original damped spring crosses identity briefly, without the later fixed keyframe.
+        let peak = try XCTUnwrap(scales.max())
+        XCTAssertGreaterThan(peak, 1.0001)
+        XCTAssertLessThan(peak, 1.015)
+        XCTAssertEqual(try XCTUnwrap(scales.last), 1, accuracy: 0.002)
+    }
+
+    func testPageSlideMorphsWithoutButtonReboundInEitherDirection() throws {
+        try XCTSkipIf(AppleSpringMotion.reduceMotion)
+        let vc = PopoverContentViewController(store: makeIsolatedStore(), onRefresh: {},
+            onToggleLoginItem: { _ in false }, loginItemStatus: { (false, nil) }, onQuit: {})
+        let panel = FloatingPanelController(contentViewController: vc)
+        panel.showForTesting()
+        defer { panel.close() }
+        let root = try XCTUnwrap(vc.view.subviews.first as? NSStackView)
+        for forward in [true, false] {
+            if forward { vc.showSettings() } else { vc.navigateBack() }
+            let page = try XCTUnwrap(root.arrangedSubviews.last?.layer)
+            let slide = try XCTUnwrap(page.animation(forKey: "apple.page.slide") as? CABasicAnimation)
+            XCTAssertEqual(slide.keyPath, "transform")
+            let start = try XCTUnwrap(slide.fromValue as? NSValue).caTransform3DValue
+            XCTAssertLessThan(start.m11, 1)
+            XCTAssertNotEqual(start.m22, 1)
+            XCTAssertEqual(start.m41 > 0, forward)
+            XCTAssertNil(page.animation(forKey: "apple.spring.scale"))
+            CATransaction.flush()
+            var frames: [CATransform3D] = []
+            let end = CACurrentMediaTime() + slide.duration + 0.08
+            while CACurrentMediaTime() < end {
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.008))
+                if let frame = page.presentation()?.transform { frames.append(frame) }
+            }
+            XCTAssertTrue(frames.contains { abs($0.m41) > 1 && $0.m11 < 0.998 })
+            XCTAssertTrue(frames.allSatisfy { $0.m11 <= 1.001 && $0.m22 <= max(start.m22, 1) + 0.001 })
+            XCTAssertTrue(CATransform3DIsIdentity(try XCTUnwrap(frames.last)))
+        }
+    }
+
+    func testQuickPressAndRepeatedPressSettleAtRestWithoutStacking() {
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: 28, height: 28))
+        view.wantsLayer = true
+        guard let layer = view.layer else { return XCTFail("Expected layer-backed button") }
+        for _ in 0..<5 {
+            AppleSpringMotion.animateSquish(view: view, scale: 0.935)
+            if !AppleSpringMotion.reduceMotion { XCTAssertLessThan(layer.transform.m11, 1) }
+            AppleSpringMotion.animateRebound(view: view)
+            XCTAssertEqual(layer.transform.m11, 1, accuracy: 0.001)
+            XCTAssertLessThanOrEqual(layer.animationKeys()?.count ?? 0, 1)
+        }
+        AppleSpringMotion.resetScaleImmediately(view: view)
+        XCTAssertTrue(layer.animationKeys()?.isEmpty ?? true)
+    }
+
     func testPopoverShowsChargingStatusAndTearsDownPulseAnimationOnClose() {
         let store = makeIsolatedStore()
         let t0 = Date(timeIntervalSince1970: 1_700_000_000)
@@ -361,7 +452,13 @@ final class PopoverAndIntegrationsTests: XCTestCase {
 
         let gauges = findGauges(in: vc.view)
         XCTAssertEqual(gauges.count, 1)
-        XCTAssertTrue(gauges[0].isChargingPulseActiveForTesting, "Charging pulse should animate while popover is visible")
+        XCTAssertEqual(gauges[0].isChargingPulseActiveForTesting, !AppleSpringMotion.reduceMotion)
+        vc.reloadData()
+        XCTAssertTrue(findGauges(in: vc.view).first === gauges[0])
+        vc.showSettings(animated: false)
+        XCTAssertFalse(gauges[0].isChargingPulseActiveForTesting)
+        vc.showDashboard(animated: false)
+        XCTAssertTrue(findGauges(in: vc.view).first === gauges[0])
 
         panelController.close()
         XCTAssertFalse(gauges[0].isChargingPulseActiveForTesting, "Charging pulse must tear down immediately on popover close for 0% idle GPU")
@@ -375,7 +472,7 @@ final class PopoverAndIntegrationsTests: XCTestCase {
 
         let store = BatteryStore(defaults: defaults)
         XCTAssertEqual(store.appearanceMode, .liquidGlass)
-        XCTAssertEqual(store.liquidGlassTransparency, 0.75, accuracy: 0.001)
+        XCTAssertEqual(store.liquidGlassTransparency, 0.50, accuracy: 0.001)
 
         var onChangeCalls = 0
         var appearanceEvents: [(AppearanceMode, Double)] = []
@@ -411,12 +508,16 @@ final class PopoverAndIntegrationsTests: XCTestCase {
 
         let appearanceLabels = collectLabels(in: vc.view).joined(separator: " | ")
         XCTAssertTrue(appearanceLabels.contains("外观"))
-        XCTAssertTrue(appearanceLabels.contains("玻璃透明度"))
-        XCTAssertTrue(appearanceLabels.contains("更清晰"))
-        XCTAssertTrue(appearanceLabels.contains("更通透"))
+        if LiquidGlassSurfaceView.supportsNativeLiquidGlass {
+            XCTAssertTrue(appearanceLabels.contains("玻璃颜色"))
+            if !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency {
+                XCTAssertTrue(appearanceLabels.contains("背景模糊"))
+            }
+        }
         XCTAssertTrue(appearanceLabels.contains("菜单栏样式"))
         XCTAssertTrue(vc.isTransparencySliderVisibleForTesting)
-        XCTAssertLessThan(vc.fittingHeight(), 380, "Appearance subpage should stay compact so wallpaper remains visible behind glass")
+        // Measure card content independently from the transparent feather.
+        XCTAssertLessThan(vc.fittingHeight() - vc.transparentShadowInset, 380, "Appearance subpage should stay compact so wallpaper remains visible behind glass")
 
         let expectNativeGlass = LiquidGlassSurfaceView.supportsNativeLiquidGlass
             && !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
@@ -569,17 +670,70 @@ final class PopoverAndIntegrationsTests: XCTestCase {
         let mappedPivot = bloomPivot.applying(CATransform3DGetAffineTransform(bloomT))
         XCTAssertEqual(mappedPivot.x, bloomPivot.x, accuracy: 0.001)
         XCTAssertEqual(mappedPivot.y, bloomPivot.y, accuracy: 0.001)
-        AppleSpringMotion.animateControlCenterBloom(view: testView, pivot: bloomPivot)
-        AppleSpringMotion.clearBloomAnimations(on: testView)
-        XCTAssertNil(testView.layer?.animationKeys(), "Clearing bloom animations must leave zero idle animations")
+    }
 
-        let collapseExp = expectation(description: "Control Center collapse animation completes cleanly")
-        AppleSpringMotion.animateControlCenterCollapse(view: testView, pivot: bloomPivot) {
-            collapseExp.fulfill()
+    func testWindowVisibilityAnimatesBothSurfacesAndCanReverse() throws {
+        for mode in [AppearanceMode.classicFrosted, .liquidGlass] {
+            let frame = NSRect(x: 80, y: 100, width: 312, height: 280)
+            let panel = NSPanel(contentRect: frame, styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
+            panel.isOpaque = false
+            panel.backgroundColor = .clear
+            let host = PanelSurfaceHost(panel: panel, initialSize: frame.size, initialMode: mode)
+            let glass = host.isUsingNativeLiquidGlassForTesting
+            let pivot = CGPoint(x: 156, y: 280)
+            let start = !glass && !AppleSpringMotion.reduceMotion ? frame.offsetBy(dx: 0, dy: 16) : frame
+            panel.setFrame(start, display: true)
+            panel.alphaValue = 0
+            panel.orderBack(nil)
+            defer { panel.orderOut(nil) }
+            func sample(_ duration: Double) -> [(alpha: CGFloat, y: CGFloat, scale: CGFloat)] {
+                var frames: [(CGFloat, CGFloat, CGFloat)] = []
+                let end = CACurrentMediaTime() + duration
+                while CACurrentMediaTime() < end {
+                    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.008))
+                    frames.append((panel.alphaValue, panel.frame.minY, host.animationRootView.layer?.transform.m11 ?? 1))
+                }
+                return frames
+            }
+            host.animateVisibility(opening: true, pivot: pivot, targetFrame: frame)
+            let opening = sample(0.32)
+            XCTAssertTrue(opening.contains { $0.alpha > 0 && $0.alpha < 1 })
+            XCTAssertEqual(panel.alphaValue, 1, accuracy: 0.001)
+            XCTAssertEqual(panel.frame.minY, frame.minY, accuracy: 0.5)
+            var closed = 0
+            host.animateVisibility(opening: false, pivot: pivot) { closed += 1 }
+            _ = sample(0.055)
+            let interrupted = panel.alphaValue
+            host.animateVisibility(opening: true, pivot: pivot, targetFrame: frame)
+            XCTAssertEqual(panel.alphaValue, interrupted, accuracy: 0.03)
+            _ = sample(0.31)
+            XCTAssertEqual(closed, 0)
+            host.animateVisibility(opening: false, pivot: pivot) {
+                closed += 1
+                panel.orderOut(nil)
+            }
+            let closing = sample(0.27)
+            print("Window motion", mode, "opening/closing intermediate samples", opening.filter { $0.alpha > 0 && $0.alpha < 1 }.count, closing.filter { $0.alpha > 0 && $0.alpha < 1 }.count)
+            XCTAssertTrue(closing.contains { $0.alpha > 0 && $0.alpha < 1 })
+            XCTAssertEqual(closed, 1)
+            XCTAssertFalse(panel.isVisible)
+            host.resetTransition()
+            XCTAssertEqual(panel.alphaValue, 0, "A dismissed panel must not relight its backdrop")
+            XCTAssertEqual(host.animationRootView.layer?.transform.m11, 1)
+            if !AppleSpringMotion.reduceMotion {
+                for frames in [opening, closing] {
+                    if glass {
+                        XCTAssertTrue(frames.contains { $0.scale > 0.915 && $0.scale < 1 })
+                        // AppKit may discard or reset the layer once the window is invisible.
+                        for f in frames where f.alpha > 0 {
+                            XCTAssertEqual(f.scale, 0.915 + 0.085 * f.alpha, accuracy: 0.001)
+                        }
+                    } else {
+                        XCTAssertTrue(frames.contains { $0.y > 100 && $0.y < 114 })
+                    }
+                }
+            }
         }
-        wait(for: [collapseExp], timeout: 1.0)
-        AppleSpringMotion.clearBloomAnimations(on: testView)
-        XCTAssertNil(testView.layer?.animationKeys(), "Clearing collapse animations must leave zero idle animations")
     }
 
     func testDashboardShowsTodayActiveUsageCardWithoutExtraPolling() {
@@ -698,24 +852,189 @@ final class PopoverAndIntegrationsTests: XCTestCase {
     }
 
     func testControlCenterGlassOpticsNonLinearTintSpecularGainAndIncreaseContrastFloor() {
-        // 100% transparency -> sheerest Control Center glass with zero pure-desktop white washout
-        XCTAssertEqual(ControlCenterGlassStyle.tintAlpha(transparency: 1.0, isDark: true, increaseContrast: false), 0.255, accuracy: 0.001)
-        XCTAssertEqual(ControlCenterGlassStyle.tintAlpha(transparency: 1.0, isDark: false, increaseContrast: false), 0.295, accuracy: 0.001)
+        XCTAssertEqual(ControlCenterGlassStyle.tintAlpha(transparency: BatteryStore.defaultGlassTransparency, increaseContrast: false), 0.30, accuracy: 0.001)
+        XCTAssertEqual(ControlCenterGlassStyle.tintAlpha(transparency: 1, increaseContrast: false), 0.065, accuracy: 0.001)
         XCTAssertEqual(ControlCenterGlassStyle.specularGain(transparency: 1.0), 0.78, accuracy: 0.001)
 
-        // 75% default transparency -> exact Control Center baseline (matches calibrated .clear @ 20%)
-        XCTAssertEqual(ControlCenterGlassStyle.tintAlpha(transparency: 0.75, isDark: true, increaseContrast: false), 0.315, accuracy: 0.001)
-        XCTAssertEqual(ControlCenterGlassStyle.tintAlpha(transparency: 0.75, isDark: false, increaseContrast: false), 0.355, accuracy: 0.001)
+        XCTAssertEqual(ControlCenterGlassStyle.tintAlpha(transparency: 0.75, increaseContrast: false), 0.1875, accuracy: 0.001)
         XCTAssertEqual(ControlCenterGlassStyle.specularGain(transparency: 0.75), 0.76, accuracy: 0.001)
 
         // 0% transparency -> high-legibility smoked glass while keeping delicate satin rim (0.70)
-        XCTAssertEqual(ControlCenterGlassStyle.tintAlpha(transparency: 0.0, isDark: true, increaseContrast: false), 0.495, accuracy: 0.001)
-        XCTAssertEqual(ControlCenterGlassStyle.tintAlpha(transparency: 0.0, isDark: false, increaseContrast: false), 0.535, accuracy: 0.001)
+        XCTAssertEqual(ControlCenterGlassStyle.tintAlpha(transparency: 0.0, increaseContrast: false), 0.495, accuracy: 0.001)
         XCTAssertEqual(ControlCenterGlassStyle.specularGain(transparency: 0.0), 0.70, accuracy: 0.001)
 
         // Increase Contrast accessibility enforces veil floor even at 100% slider
-        XCTAssertGreaterThanOrEqual(ControlCenterGlassStyle.tintAlpha(transparency: 1.0, isDark: true, increaseContrast: true), 0.44)
-        XCTAssertGreaterThanOrEqual(ControlCenterGlassStyle.tintAlpha(transparency: 1.0, isDark: false, increaseContrast: true), 0.50)
+        XCTAssertGreaterThanOrEqual(ControlCenterGlassStyle.tintAlpha(transparency: 1, increaseContrast: true), 0.50)
+    }
+
+    func testBlurSliderDoesNotTintOrTriggerPolling() throws {
+        try XCTSkipUnless(LiquidGlassSurfaceView.supportsNativeLiquidGlass && !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency)
+        let suite = "test.neutral.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = BatteryStore(defaults: defaults)
+        let vc = PopoverContentViewController(store: store, onRefresh: { XCTFail("Unexpected poll") },
+            onToggleLoginItem: { _ in false }, loginItemStatus: { (false, nil) }, onQuit: {})
+        let panel = FloatingPanelController(contentViewController: vc)
+        panel.showForTesting()
+        defer { panel.close() }
+        vc.showAppearanceSettings(animated: false)
+        store.onChange = { XCTFail("Changing blur must not rebuild devices") }
+        store.onAppearanceChange = { _, _ in XCTFail("Changing blur must not change glass tint") }
+        func sliders(_ view: NSView) -> [NSSlider] {
+            if let slider = view as? NSSlider { return [slider] }
+            return view.subviews.flatMap(sliders)
+        }
+        let backdrop = try XCTUnwrap(panel.transparentHostViewForTesting.subviews.first?.subviews.first as? ControlCenterBackdrop)
+        store.onBackdropBlurChange = { [weak panel] in panel?.setBackdropBlur($0) }
+        XCTAssertEqual(BatteryStore(defaults: defaults).backdropBlur, 0.7)
+        let controls = sliders(vc.view)
+        XCTAssertEqual(controls.count, 2)
+        let blur = try XCTUnwrap(controls.first { $0.accessibilityLabel() == "背景模糊" })
+        XCTAssertEqual(blur.doubleValue, 0.7, accuracy: 0.001)
+        blur.doubleValue = 0
+        XCTAssertTrue(blur.sendAction(blur.action, to: blur.target))
+        XCTAssertEqual(store.liquidGlassTransparency, 0.5, accuracy: 0.001)
+        XCTAssertTrue(vc.areModuleCardsUsingNativeGlassForTesting)
+        XCTAssertTrue(backdrop.isHidden)
+        XCTAssertEqual(BatteryStore(defaults: defaults).backdropBlur, 0)
+        blur.doubleValue = 0.82
+        XCTAssertTrue(blur.sendAction(blur.action, to: blur.target))
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.08))
+        XCTAssertFalse(backdrop.isHidden)
+        let parts = backdrop.layer?.sublayers?.flatMap { $0.sublayers ?? [] } ?? []
+        let output = try XCTUnwrap(parts.first { $0.filters?.isEmpty == false })
+        func radius() throws -> Double {
+            let filter = try XCTUnwrap((output.filters as? [NSObject])?.first)
+            XCTAssertEqual(filter.value(forKey: "type") as? String, "gaussianBlur")
+            return try XCTUnwrap(filter.value(forKey: "inputRadius") as? NSNumber).doubleValue
+        }
+        let strongRadius = try radius()
+        var previous = 0.0
+        for step in [1, 4, 10, 25, 50, 70, 100] {
+            store.backdropBlur = Double(step) / 100
+            let current = try radius()
+            XCTAssertGreaterThan(current, previous)
+            if step == 4 { XCTAssertLessThan(current, 0.5) }
+            if step == 70 { XCTAssertTrue((1.8...2.5).contains(current)) }
+            XCTAssertEqual(output.opacity, 1)
+            previous = current
+        }
+        store.backdropBlur = 0.82
+        store.onAppearanceChange = nil
+        vc.setGlassSliderForTesting(0.36)
+        let reloaded = BatteryStore(defaults: defaults)
+        XCTAssertEqual(reloaded.backdropBlur, 0.82, accuracy: 0.001)
+        XCTAssertEqual(reloaded.liquidGlassTransparency, 0.36, accuracy: 0.001)
+        XCTAssertEqual(try radius(), strongRadius, accuracy: 0.001)
+        store.backdropBlur = 2
+        XCTAssertEqual(store.backdropBlur, 1)
+        store.backdropBlur = -1
+        XCTAssertEqual(store.backdropBlur, 0)
+    }
+
+    func testNeutralBackdropStopsBeforeGlassExit() throws {
+        try XCTSkipUnless(LiquidGlassSurfaceView.supportsNativeLiquidGlass && !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency)
+        XCTAssertLessThanOrEqual(ControlCenterBackdrop.gutter, 26)
+        let panel = NSPanel(contentRect: NSRect(x: 80, y: 80, width: 344, height: 300), styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        let surface = PanelSurfaceHost(panel: panel, initialSize: panel.frame.size)
+        let backdrop = try XCTUnwrap(surface.animationRootView.subviews.first as? ControlCenterBackdrop)
+        panel.orderBack(nil)
+        defer { panel.orderOut(nil) }
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            panel.appearance = NSAppearance(named: appearance)
+            panel.contentView?.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.06))
+            let layers = backdrop.layer?.sublayers?.flatMap { $0.sublayers ?? [] } ?? []
+            XCTAssertFalse(backdrop.isHidden)
+            XCTAssertTrue(layers.contains { $0.filters?.isEmpty == false && !$0.isHidden && $0.opacity > 0 })
+            XCTAssertFalse(layers.contains { !$0.isHidden && $0.opacity > 0 && ($0.backgroundColor?.alpha ?? 0) > 0.01 }, "Visible solid fill over blur")
+        }
+        let pivot = CGPoint(x: 172, y: 300)
+        // At ~70 ms into a 175 ms close only one 60 Hz frame remains before halfway.
+        panel.alphaValue = 0.63
+        surface.animateVisibility(opening: false, pivot: pivot)
+        XCTAssertTrue(backdrop.isHidden, "Stop one frame ahead of the midpoint")
+        surface.animateVisibility(opening: true, pivot: pivot, targetFrame: panel.frame)
+        XCTAssertTrue(backdrop.isHidden, "Reverse from the same material mix")
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.3))
+        for reverse in [true, false] {
+            surface.animateVisibility(opening: false, pivot: pivot)
+            let limit = CACurrentMediaTime() + 0.25
+            while panel.alphaValue > 0.48 && CACurrentMediaTime() < limit {
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.006))
+            }
+            XCTAssertGreaterThan(panel.alphaValue, 0)
+            XCTAssertTrue(backdrop.isHidden, "No remaining backdrop in the second half of close")
+            if reverse {
+                surface.animateVisibility(opening: true, pivot: pivot, targetFrame: panel.frame)
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.3))
+                XCTAssertFalse(backdrop.isHidden)
+            }
+        }
+    }
+
+    func testGlassGutterFitsAtEitherScreenEdge() {
+        for screenX in [-1440.0, 0.0, 1920.0] {
+            let screen = NSRect(x: screenX, y: 0, width: 1440, height: 900)
+            for center in [screen.minX + 4, screen.midX, screen.maxX - 4] {
+                let width = PopoverContentViewController.cardColumnWidth + 2 * ControlCenterBackdrop.gutter
+                let x = ControlCenterBackdrop.originX(center: center, width: width, in: screen)
+                XCTAssertGreaterThanOrEqual(x, screen.minX)
+                XCTAssertLessThanOrEqual(x + width, screen.maxX)
+            }
+        }
+    }
+
+    func testLiquidGlassGapMaskAndForegroundInLightAppearance() throws {
+        try XCTSkipUnless(LiquidGlassSurfaceView.supportsNativeLiquidGlass && !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency)
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 404, height: 450), styleMask: .borderless, backing: .buffered, defer: false)
+        let surface = PanelSurfaceHost(panel: panel, initialSize: panel.frame.size)
+        let host = surface.animationRootView
+        host.appearance = NSAppearance(named: .aqua)
+        let backdrop = try XCTUnwrap(host.subviews.first as? ControlCenterBackdrop)
+        XCTAssertTrue(surface.contentContainer.superview === backdrop.superview)
+        for (scale, compact) in [(1,false), (2,false), (1,true), (2,true)] {
+            let quickDrop = ControlCenterBackdrop(frame: .zero, compact: true)
+            let source = try XCTUnwrap(compact ? quickDrop.maskImage : backdrop.maskImage)
+            let size = compact ? NSSize(width: 208, height: 186) : NSSize(width: 344, height: 450)
+            panel.setContentSize(size)
+            panel.contentView?.layoutSubtreeIfNeeded()
+            XCTAssertEqual(backdrop.frame.size, size)
+            let mask = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width) * scale,
+                pixelsHigh: Int(size.height) * scale, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 32))
+            mask.size = size
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: mask))
+            source.draw(in: NSRect(origin: .zero, size: size), from: .zero, operation: .copy, fraction: 1)
+            NSGraphicsContext.restoreGraphicsState()
+            let w = mask.pixelsWide, h = mask.pixelsHigh
+            for side in 0..<4 {
+                var samples: [CGFloat] = []
+                for d in 0..<(28 * scale) {
+                    let (x,y) = [(d,h/2), (w-1-d,h/2), (w/2,d), (w/2,h-1-d)][side]
+                    samples.append(try XCTUnwrap(mask.colorAt(x:x, y:y)).alphaComponent)
+                }
+                XCTAssertTrue(samples.prefix(6 * scale).allSatisfy { $0 <= 0.004 })
+                let top = side == 2
+                let limit: CGFloat = top && compact ? 0.75 : 0.17
+                XCTAssertTrue(zip(samples, samples.dropFirst()).allSatisfy { $1 >= $0 && $1 - $0 < limit })
+                let full = top ? (compact ? 8 : 16) : 26
+                XCTAssertGreaterThan(samples[full * scale], 0.98)
+            }
+        }
+        let tile = AdaptiveGlassModuleView(cornerRadius: 34)
+        host.addSubview(tile)
+        let gauge = CircularGaugeView()
+        tile.bodyContainer.addSubview(gauge)
+        let glass = try XCTUnwrap(tile.subviews.first { NSStringFromClass(type(of: $0)).contains("NSGlassEffectView") })
+        XCTAssertNil(glass.appearance, "Native glass should inherit the panel appearance")
+        XCTAssertEqual(gauge.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]), .darkAqua)
+        tile.setAppearance(mode: .classicFrosted, transparency: 0.75)
+        XCTAssertEqual(gauge.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]), .aqua)
     }
 
     func testTransparentHostHitTestsCardsVsAirGapsAndClassicVibrancyTracksLiveDarkLightSwitch() {

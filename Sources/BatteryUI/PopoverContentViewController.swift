@@ -2,10 +2,17 @@ import AppKit
 import BatteryCore
 import QuartzCore
 
+/// Route presses on labels and icons to the same animated row as the padding.
+private class GlassActionRowView: AdaptiveGlassModuleView {
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        super.hitTest(point) == nil ? nil : self
+    }
+}
+
 /// Interactive Control Center pill card for Dashboard Quick Drop entry.
 /// Renders as a standalone interactive `NSGlassEffectView` in Liquid Glass mode, or a subtle
 /// translucent card in Classic Frosted mode, with Apple Control Center Q-弹 spring press physics.
-private final class InteractiveQuickDropRowView: AdaptiveGlassModuleView {
+private final class InteractiveQuickDropRowView: GlassActionRowView {
     var onClick: (() -> Void)?
 
     private var isHovered: Bool = false
@@ -134,7 +141,7 @@ private final class InteractiveQuickDropRowView: AdaptiveGlassModuleView {
 }
 
 /// Control Center drill-down pill card used on Settings Root (`设备管理`, `菜单栏与外观`, `隔空快传`).
-private final class SettingsNavRowView: AdaptiveGlassModuleView {
+private final class SettingsNavRowView: GlassActionRowView {
     var onClick: (() -> Void)?
 
     private let iconBadge = NSView()
@@ -334,7 +341,7 @@ public final class PopoverContentViewController: NSViewController {
 
     public static let cardColumnWidth: CGFloat = 292
     public static let preferredWidth: CGFloat = 316 // 292 + 12*2
-    internal static let liquidGlassShadowGutter: CGFloat = 26
+    internal static let liquidGlassShadowGutter = ControlCenterBackdrop.gutter
     internal static let classicPadding: CGFloat = 12
 
     private var isUsingModularGlassLayout: Bool {
@@ -343,7 +350,7 @@ public final class PopoverContentViewController: NSViewController {
             && !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
     }
 
-    /// Extra invisible shadow gutter beyond the classic panel outer edge (`14pt` in Liquid Glass, `0pt` in Classic).
+    /// Extra invisible shadow gutter beyond the classic panel outer edge.
     /// Guarantees visible cards stay locked to the EXACT same screen X, Y, and 292pt width across mode switches!
     public var transparentShadowInset: CGFloat {
         isUsingModularGlassLayout ? (Self.liquidGlassShadowGutter - Self.classicPadding) : 0
@@ -458,7 +465,7 @@ public final class PopoverContentViewController: NSViewController {
     private let dashboardContainer = NSStackView()
     private let cardsGridStack = NSStackView()
     private lazy var activityCard = AdaptiveGlassModuleView(
-        cornerRadius: 22,
+        cornerRadius: 24,
         classicCornerRadius: 12,
         classicShowsCardChrome: true,
         interactiveGlass: false,
@@ -569,7 +576,11 @@ public final class PopoverContentViewController: NSViewController {
     private let transparencySliderSection = NSStackView()
     private let layoutStack = NSStackView()
     private let glassSlider = NSSlider()
-    private let glassValueLabel = NSTextField(labelWithString: "75%")
+    private let glassValueLabel = NSTextField(labelWithString: "")
+    private let blurSlider = NSSlider()
+    private let blurValueLabel = NSTextField(labelWithString: "")
+    private let blurRow = NSStackView()
+    var backdropBlur: Double { store.backdropBlur }
 
     // Page 5: Subpage — Quick Drop
     private let quickDropSettingsContainer = NSStackView()
@@ -711,7 +722,7 @@ public final class PopoverContentViewController: NSViewController {
 
         rootStack.orientation = .vertical
         rootStack.alignment = .leading
-        rootStack.spacing = 10
+        rootStack.spacing = 8
         rootStack.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(rootStack)
 
@@ -732,7 +743,6 @@ public final class PopoverContentViewController: NSViewController {
 
         for pageView in allPageContainers {
             pageView.wantsLayer = true
-            rootStack.addArrangedSubview(pageView)
         }
 
         buildDashboardContainer()
@@ -822,7 +832,7 @@ public final class PopoverContentViewController: NSViewController {
         AppleSpringMotion.clearPageAnimations(on: allPageContainers + [titleLabel, backButton, refreshButton, settingsButton, transparencySliderSection])
         currentPage = targetPage
         applyPageVisibility()
-        rebuildAllContent()
+        refreshCurrentPage()
         view.layoutSubtreeIfNeeded()
         let newHeight = fittingHeight()
         lastReportedFittingHeight = newHeight
@@ -835,14 +845,13 @@ public final class PopoverContentViewController: NSViewController {
         }
 
         if direction != .none {
-            // Standalone NSGlassEffectView keeps SDFLayer inside each card's BackingLayer, so horizontal
-            // page slides stay 100% pixel-locked to glass & specular rims in BOTH Liquid Glass & Classic!
-            let slideDistance: CGFloat = isUsingModularGlassLayout ? 18.0 : 16.0
+            let slideDistance: CGFloat = isUsingModularGlassLayout ? 34 : 18
             AppleSpringMotion.animatePageEntrance(
                 view: container(for: targetPage),
                 titleView: titleLabel,
                 direction: direction,
                 slideDistance: slideDistance,
+                heightDelta: newHeight - previousHeight,
                 duration: sharedDuration
             )
             // Pop header controls ONLY when visibility flips (depth 0 <-> 1); keep backButton steady during depth 1 <-> 2.
@@ -873,6 +882,7 @@ public final class PopoverContentViewController: NSViewController {
         updateGlassValueLabel(for: clamped)
         appearanceNavRow.setSummary(formatAppearanceSummary(mode: mode, transparency: clamped))
 
+        blurRow.isHidden = !isUsingModularGlassLayout
         let shouldHideSlider = (mode != .liquidGlass)
         let sliderVisibilityChanged = (transparencySliderSection.isHidden != shouldHideSlider)
         if sliderVisibilityChanged {
@@ -884,6 +894,7 @@ public final class PopoverContentViewController: NSViewController {
 
         glassButtonsEnabled = (mode == .liquidGlass)
         applyAllAppearanceStyles(force: forceRefresh)
+        if forceRefresh { updateGaugeVisibility() }
 
         let geometryChanged = abs((containerWidthConstraint?.constant ?? prevWidth) - prevWidth) > 0.5
             || abs((rootBottomConstraint?.constant ?? prevBottom) - prevBottom) > 0.5
@@ -921,9 +932,7 @@ public final class PopoverContentViewController: NSViewController {
 
     public func setPopoverVisible(_ visible: Bool) {
         isPopoverVisible = visible
-        for gauge in gaugesByDeviceID.values {
-            gauge.setAnimationsActive(visible)
-        }
+        updateGaugeVisibility()
         if visible {
             applyAllAppearanceStyles(force: false)
         } else {
@@ -943,7 +952,7 @@ public final class PopoverContentViewController: NSViewController {
     }
 
     public func reloadData() {
-        rebuildAllContent()
+        refreshCurrentPage()
         view.layoutSubtreeIfNeeded()
         let newHeight = fittingHeight()
         if abs(newHeight - lastReportedFittingHeight) > 0.5 {
@@ -1018,12 +1027,12 @@ public final class PopoverContentViewController: NSViewController {
     private func buildDashboardContainer() {
         dashboardContainer.orientation = .vertical
         dashboardContainer.alignment = .leading
-        dashboardContainer.spacing = 9
+        dashboardContainer.spacing = Self.tileSpacing
         dashboardContainer.translatesAutoresizingMaskIntoConstraints = false
 
         cardsGridStack.orientation = .vertical
         cardsGridStack.alignment = .leading
-        cardsGridStack.spacing = 9
+        cardsGridStack.spacing = Self.tileSpacing
         cardsGridStack.translatesAutoresizingMaskIntoConstraints = false
 
         // Unified Activity Card: Today's Active Usage + Embedded Battery Sparkline
@@ -1039,14 +1048,14 @@ public final class PopoverContentViewController: NSViewController {
         usageHeader.translatesAutoresizingMaskIntoConstraints = false
 
         let usageTitle = NSTextField(labelWithString: "今日使用")
-        usageTitle.font = .systemFont(ofSize: 10.5, weight: .semibold)
-        usageTitle.textColor = .secondaryLabelColor
+        usageTitle.font = .systemFont(ofSize: 11.5, weight: .semibold)
+        usageTitle.textColor = .labelColor
 
         let usageSpacer = NSView()
         usageSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
         let usageSub = NSTextField(labelWithString: "活跃时长")
-        usageSub.font = .systemFont(ofSize: 9.5, weight: .regular)
+        usageSub.font = .systemFont(ofSize: 10.5, weight: .regular)
         usageSub.textColor = .secondaryLabelColor
 
         usageHeader.addArrangedSubview(usageTitle)
@@ -1070,8 +1079,8 @@ public final class PopoverContentViewController: NSViewController {
         NSLayoutConstraint.activate([
             activityInner.topAnchor.constraint(equalTo: activityCard.bodyContainer.topAnchor, constant: 10),
             activityInner.bottomAnchor.constraint(equalTo: activityCard.bodyContainer.bottomAnchor, constant: -8),
-            activityInner.leadingAnchor.constraint(equalTo: activityCard.bodyContainer.leadingAnchor, constant: 12),
-            activityInner.trailingAnchor.constraint(equalTo: activityCard.bodyContainer.trailingAnchor, constant: -12),
+            activityInner.leadingAnchor.constraint(equalTo: activityCard.bodyContainer.leadingAnchor, constant: 14),
+            activityInner.trailingAnchor.constraint(equalTo: activityCard.bodyContainer.trailingAnchor, constant: -14),
             usageHeader.widthAnchor.constraint(equalTo: activityInner.widthAnchor),
             usageRowsStack.widthAnchor.constraint(equalTo: activityInner.widthAnchor),
             innerDivider.widthAnchor.constraint(equalTo: activityInner.widthAnchor),
@@ -1128,7 +1137,6 @@ public final class PopoverContentViewController: NSViewController {
         dashboardContainer.addArrangedSubview(dashboardFooterRow)
 
         NSLayoutConstraint.activate([
-            dashboardContainer.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             cardsGridStack.widthAnchor.constraint(equalTo: dashboardContainer.widthAnchor),
             activityCard.widthAnchor.constraint(equalTo: dashboardContainer.widthAnchor),
             emptyDetailsCard.widthAnchor.constraint(equalTo: dashboardContainer.widthAnchor),
@@ -1237,7 +1245,6 @@ public final class PopoverContentViewController: NSViewController {
         settingsRootContainer.addArrangedSubview(quitRow)
 
         NSLayoutConstraint.activate([
-            settingsRootContainer.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             navGroup.widthAnchor.constraint(equalTo: settingsRootContainer.widthAnchor),
             devicesNavRow.widthAnchor.constraint(equalTo: navGroup.widthAnchor),
             appearanceNavRow.widthAnchor.constraint(equalTo: navGroup.widthAnchor),
@@ -1275,7 +1282,6 @@ public final class PopoverContentViewController: NSViewController {
         devicesSettingsContainer.addArrangedSubview(devicesFootnoteModule)
 
         NSLayoutConstraint.activate([
-            devicesSettingsContainer.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             managedDevicesStack.widthAnchor.constraint(equalTo: devicesSettingsContainer.widthAnchor),
             devicesFootnoteModule.widthAnchor.constraint(equalTo: devicesSettingsContainer.widthAnchor),
         ])
@@ -1334,7 +1340,6 @@ public final class PopoverContentViewController: NSViewController {
         appearanceSettingsContainer.addArrangedSubview(layoutCard)
 
         NSLayoutConstraint.activate([
-            appearanceSettingsContainer.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             appearanceCard.widthAnchor.constraint(equalTo: appearanceSettingsContainer.widthAnchor),
             layoutCard.widthAnchor.constraint(equalTo: appearanceSettingsContainer.widthAnchor),
         ])
@@ -1368,7 +1373,6 @@ public final class PopoverContentViewController: NSViewController {
         quickDropSettingsContainer.addArrangedSubview(shareTargetsStack)
 
         NSLayoutConstraint.activate([
-            quickDropSettingsContainer.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             quickDropMasterCard.widthAnchor.constraint(equalTo: quickDropSettingsContainer.widthAnchor),
             shareTargetsStack.widthAnchor.constraint(equalTo: quickDropSettingsContainer.widthAnchor),
         ])
@@ -1416,59 +1420,49 @@ public final class PopoverContentViewController: NSViewController {
 
         let divider = makeInlineDivider()
 
-        let topRow = NSStackView()
-        topRow.orientation = .horizontal
-        topRow.alignment = .centerY
-        topRow.translatesAutoresizingMaskIntoConstraints = false
-
-        let label = NSTextField(labelWithString: "玻璃透明度")
-        label.font = .systemFont(ofSize: 11.5, weight: .medium)
-        label.textColor = .labelColor
-
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
-        glassValueLabel.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .medium)
-        glassValueLabel.textColor = .secondaryLabelColor
-        glassValueLabel.alignment = .right
-
-        topRow.addArrangedSubview(label)
-        topRow.addArrangedSubview(spacer)
-        topRow.addArrangedSubview(glassValueLabel)
-
-        glassSlider.minValue = 0.0
-        glassSlider.maxValue = 1.0
-        glassSlider.doubleValue = store.liquidGlassTransparency
-        glassSlider.isContinuous = true
-        glassSlider.controlSize = .regular
-        glassSlider.target = self
-        glassSlider.action = #selector(handleGlassSliderChanged(_:))
-        glassSlider.translatesAutoresizingMaskIntoConstraints = false
-
-        let scaleRow = NSStackView()
-        scaleRow.orientation = .horizontal
-        scaleRow.alignment = .centerY
-        scaleRow.translatesAutoresizingMaskIntoConstraints = false
-
-        let leftHint = NSTextField(labelWithString: "更清晰")
-        leftHint.font = .systemFont(ofSize: 9.5, weight: .regular)
-        leftHint.textColor = .tertiaryLabelColor
-
-        let scaleSpacer = NSView()
-        scaleSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
-        let rightHint = NSTextField(labelWithString: "更通透")
-        rightHint.font = .systemFont(ofSize: 9.5, weight: .regular)
-        rightHint.textColor = .tertiaryLabelColor
-
-        scaleRow.addArrangedSubview(leftHint)
-        scaleRow.addArrangedSubview(scaleSpacer)
-        scaleRow.addArrangedSubview(rightHint)
+        func configureRow(_ row: NSStackView, title: String, slider: NSSlider,
+                          valueLabel: NSTextField, value: Double, action: Selector, hint: String) {
+            row.orientation = .horizontal
+            row.alignment = .centerY
+            row.spacing = 8
+            row.translatesAutoresizingMaskIntoConstraints = false
+            let label = NSTextField(labelWithString: title)
+            label.font = .systemFont(ofSize: 11.5, weight: .medium)
+            label.setContentCompressionResistancePriority(.required, for: .horizontal)
+            valueLabel.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .medium)
+            valueLabel.textColor = .secondaryLabelColor
+            valueLabel.alignment = .right
+            valueLabel.widthAnchor.constraint(equalToConstant: 36).isActive = true
+            slider.minValue = 0
+            slider.maxValue = 1
+            slider.doubleValue = value
+            slider.isContinuous = true
+            slider.controlSize = .regular
+            slider.target = self
+            slider.action = action
+            slider.toolTip = hint
+            slider.setAccessibilityLabel(title)
+            slider.setAccessibilityHelp(hint)
+            slider.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            row.addArrangedSubview(label)
+            row.addArrangedSubview(slider)
+            row.addArrangedSubview(valueLabel)
+            transparencySliderSection.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: transparencySliderSection.widthAnchor).isActive = true
+        }
 
         transparencySliderSection.addArrangedSubview(divider)
-        transparencySliderSection.addArrangedSubview(topRow)
-        transparencySliderSection.addArrangedSubview(glassSlider)
-        transparencySliderSection.addArrangedSubview(scaleRow)
+        let native = LiquidGlassSurfaceView.supportsNativeLiquidGlass
+        configureRow(NSStackView(), title: native ? "玻璃颜色" : "磨砂外观", slider: glassSlider,
+                     valueLabel: glassValueLabel, value: store.liquidGlassTransparency,
+                     action: #selector(handleGlassSliderChanged(_:)), hint: native ? "左深右浅，不改变背景模糊" : "调节磨砂材质")
+        if native {
+            configureRow(blurRow, title: "背景模糊", slider: blurSlider, valueLabel: blurValueLabel,
+                         value: store.backdropBlur, action: #selector(handleBlurSliderChanged(_:)),
+                         hint: "左清晰，右模糊。调节系统模糊的混合强度，不改变玻璃颜色。")
+            blurRow.isHidden = !isUsingModularGlassLayout
+            blurValueLabel.stringValue = "\(Int((store.backdropBlur * 100).rounded()))%"
+        }
         transparencySliderSection.isHidden = (store.appearanceMode != .liquidGlass)
 
         stack.addArrangedSubview(sectionHeader)
@@ -1485,9 +1479,6 @@ public final class PopoverContentViewController: NSViewController {
             appearanceModeControl.widthAnchor.constraint(equalTo: stack.widthAnchor),
             transparencySliderSection.widthAnchor.constraint(equalTo: stack.widthAnchor),
             divider.widthAnchor.constraint(equalTo: transparencySliderSection.widthAnchor),
-            topRow.widthAnchor.constraint(equalTo: transparencySliderSection.widthAnchor),
-            glassSlider.widthAnchor.constraint(equalTo: transparencySliderSection.widthAnchor),
-            scaleRow.widthAnchor.constraint(equalTo: transparencySliderSection.widthAnchor),
         ])
         updateGlassValueLabel(for: store.liquidGlassTransparency)
     }
@@ -1503,7 +1494,7 @@ public final class PopoverContentViewController: NSViewController {
             return "经典磨砂"
         case .liquidGlass:
             let pct = Int(round(min(1.0, max(0.0, transparency)) * 100))
-            return LiquidGlassSurfaceView.supportsNativeLiquidGlass ? "液态玻璃 · \(pct)%" : "通透 · \(pct)%"
+            return LiquidGlassSurfaceView.supportsNativeLiquidGlass ? "颜色 \(pct)% · 模糊 \(Int((store.backdropBlur * 100).rounded()))%" : "通透 · \(pct)%"
         }
     }
 
@@ -1512,7 +1503,7 @@ public final class PopoverContentViewController: NSViewController {
         let transparency = currentTransparency
         let useModularGlass = isUsingModularGlassLayout
 
-        // Provide generous 26pt transparent shadow-breathing gutter in modular Liquid Glass mode
+        // Reserve the full backdrop feather outside the cards in Liquid Glass mode
         // while keeping visible card column width (292pt) and top offset below menu bar (16pt)
         // 100% identical between Liquid Glass and Classic Frosted -> ZERO pixel displacement on switch!
         let sideInset: CGFloat = useModularGlass ? Self.liquidGlassShadowGutter : Self.classicPadding
@@ -1555,10 +1546,20 @@ public final class PopoverContentViewController: NSViewController {
 
     // MARK: - Dynamic Rebuild
 
-    private func rebuildAllContent() {
-        let allDevices = store.devices
-        rebuildDashboard(devices: allDevices)
-        rebuildSettings(devices: allDevices)
+    private func updateGaugeVisibility() {
+        let active = isPopoverVisible && currentPage == .dashboard && !AppleSpringMotion.reduceMotion
+        for gauge in gaugesByDeviceID.values { gauge.setAnimationsActive(active) }
+    }
+
+    private func refreshCurrentPage() {
+        switch currentPage {
+        case .dashboard: rebuildDashboard(devices: store.devices)
+        case .settingsRoot: refreshGeneralSettings()
+        case .settingsDevices: refreshManagedDevices(store.devices)
+        case .settingsAppearance: refreshAppearanceControls()
+        case .settingsQuickDrop: refreshShareTargets()
+        }
+        updateGaugeVisibility()
     }
 
     private func makeModule(
@@ -1579,13 +1580,35 @@ public final class PopoverContentViewController: NSViewController {
         )
     }
 
+    // The 292 pt reference grid consists of two 140 pt tiles and a 12 pt gap.
+    private static let tileSpacing: CGFloat = 12
+
+    // Only the current grid is retained. Poll ticks update its controls in place.
+    private struct DeviceTile {
+        let descriptor: DeviceDescriptor
+        let card: AdaptiveGlassModuleView
+        let status: NSTextField
+        let runtime: NSStackView
+        let primary: NSTextField
+        let secondary: NSTextField
+    }
+    private var tiles: [DeviceTile] = []
+    private var usageValues: [(row: NSView, value: NSTextField)] = []
+
     private func rebuildDashboard(devices: [DeviceSnapshot]) {
+        quickDropActionRow.isHidden = !store.quickDropEnabled || onPickFilesForQuickDrop == nil
+        if !dashboardDynamicModules.isEmpty, tiles.count == devices.count,
+           zip(tiles, devices).allSatisfy({ $0.descriptor == $1.descriptor }) {
+            if !devices.isEmpty { updateDashboardValues(devices) }
+            return
+        }
+        tiles.removeAll()
+        usageValues.removeAll()
         clearStack(cardsGridStack)
         clearStack(usageRowsStack)
         clearStack(emptyDetailsStack)
         dashboardDynamicModules.removeAll()
         gaugesByDeviceID.removeAll()
-        quickDropActionRow.isHidden = !store.quickDropEnabled || onPickFilesForQuickDrop == nil
 
         if devices.isEmpty {
             let emptyCard = makeModule(cornerRadius: 20)
@@ -1632,7 +1655,7 @@ public final class PopoverContentViewController: NSViewController {
             row.orientation = .horizontal
             row.alignment = .top
             row.distribution = .fillEqually
-            row.spacing = 9
+            row.spacing = Self.tileSpacing
             row.translatesAutoresizingMaskIntoConstraints = false
 
             let leftCard = makeDeviceCard(for: devices[idx])
@@ -1666,18 +1689,37 @@ public final class PopoverContentViewController: NSViewController {
             usageRowsStack.addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: usageRowsStack.widthAnchor).isActive = true
         }
+        updateDashboardValues(devices)
+    }
+
+    private func updateDashboardValues(_ devices: [DeviceSnapshot]) {
+        for (i, device) in devices.enumerated() {
+            let tile = tiles[i]
+            gaugesByDeviceID[device.descriptor.id]?.update(level: device.level, state: device.state,
+                isCharging: device.isCharging, isWired: device.isWired)
+            let status = device.localizedStatusLabel
+            if tile.status.stringValue != status { tile.status.stringValue = status }
+            let estimate = device.drainEstimate
+            let learning = estimate == nil && device.state == .online && !device.isCharging
+            let first = estimate?.compactContinuousLabel ?? (learning ? "统计耗电中" : "")
+            let second = estimate?.compactRealWorldLabel ?? ""
+            if tile.primary.stringValue != first { tile.primary.stringValue = first }
+            if tile.secondary.stringValue != second { tile.secondary.stringValue = second }
+            tile.primary.isHidden = first.isEmpty
+            tile.secondary.isHidden = second.isEmpty
+            tile.runtime.isHidden = first.isEmpty && second.isEmpty
+            let detail = estimate?.tooltipText ?? first
+            let tip = detail.isEmpty ? nil : "\(device.descriptor.transportLabel) · \(device.descriptor.usbIdentifier)\n\(detail)"
+            if tile.card.toolTip != tip { tile.card.toolTip = tip }
+            updateUsage(usageValues[i].row, valueLabel: usageValues[i].value, snapshot: device)
+        }
         sparklineView.update(devices: devices)
 
         let latestUpdate = devices.compactMap(\.lastUpdated).max()
         footerStatusLabel.stringValue = "上次更新 \(formatLastUpdated(latestUpdate))"
     }
 
-    private func rebuildSettings(devices: [DeviceSnapshot]) {
-        // Settings Root live summaries
-        devicesNavRow.setSummary(devices.isEmpty ? "无设备" : "\(devices.count) 台设备")
-        appearanceNavRow.setSummary(formatAppearanceSummary(mode: store.appearanceMode, transparency: store.liquidGlassTransparency))
-        updateQuickDropNavSummary()
-
+    private func refreshManagedDevices(_ devices: [DeviceSnapshot]) {
         // Subpage 1: Devices — preserve live NSSwitch views when device IDs & connection states are unchanged
         // so Apple's native macOS 27 Liquid Glass switch sliding animation is NEVER interrupted!
         let devicesFingerprint = devices.map { "\($0.descriptor.id)|\($0.descriptor.name)|\($0.state.rawValue)|\($0.localizedStatusLabel)" }
@@ -1724,8 +1766,9 @@ public final class PopoverContentViewController: NSViewController {
                 }
             }
         }
+    }
 
-        // Subpage 2: Menu Bar & Appearance (sync static radio buttons without recreating them)
+    private func refreshAppearanceControls() {
         let currentLayout = store.layout
         for case let btn as NSButton in layoutStack.arrangedSubviews {
             if let layout = layoutButtonToLayout[ObjectIdentifier(btn)] {
@@ -1746,7 +1789,13 @@ public final class PopoverContentViewController: NSViewController {
         }
         updateGlassValueLabel(for: store.liquidGlassTransparency)
 
-        // General switches on Settings Root (only mutate .state when different so sliding never snaps!)
+    }
+
+    private func refreshGeneralSettings() {
+        let devices = store.devices
+        devicesNavRow.setSummary(devices.isEmpty ? "无设备" : "\(devices.count) 台设备")
+        appearanceNavRow.setSummary(formatAppearanceSummary(mode: store.appearanceMode, transparency: store.liquidGlassTransparency))
+        updateQuickDropNavSummary()
         let loginState = loginItemStatus()
         let desiredLogin: NSControl.StateValue = loginState.enabled ? .on : .off
         if loginSwitch.state != desiredLogin {
@@ -1767,8 +1816,9 @@ public final class PopoverContentViewController: NSViewController {
         if widgetSyncSwitch.state != desiredWidgetSync {
             widgetSyncSwitch.state = desiredWidgetSync
         }
+    }
 
-        // Subpage 3: Quick Drop targets — preserve live switches unless target availability changed
+    private func refreshShareTargets() {
         let desiredQuickDrop: NSControl.StateValue = store.quickDropEnabled ? .on : .off
         if quickDropSwitch.state != desiredQuickDrop {
             quickDropSwitch.state = desiredQuickDrop
@@ -1910,22 +1960,13 @@ public final class PopoverContentViewController: NSViewController {
 
         let idLabel = NSTextField(labelWithString: snapshot.descriptor.usbIdentifier)
         idLabel.font = .monospacedSystemFont(ofSize: 9.0, weight: .regular)
-        idLabel.textColor = .tertiaryLabelColor
+        idLabel.textColor = .secondaryLabelColor
         idLabel.setContentHuggingPriority(.required, for: .horizontal)
 
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        let durationText: String
-        if snapshot.todayActiveSeconds >= 60 {
-            durationText = DeviceUsageFormatter.formatDuration(snapshot.todayActiveSeconds)
-        } else if snapshot.state == .online {
-            durationText = "< 1分钟"
-        } else {
-            durationText = "--"
-        }
-
-        let valueLabel = NSTextField(labelWithString: durationText)
+        let valueLabel = NSTextField(labelWithString: "")
         valueLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
         valueLabel.textColor = snapshot.todayActiveSeconds >= 60 ? .labelColor : .tertiaryLabelColor
         valueLabel.alignment = .right
@@ -1937,13 +1978,23 @@ public final class PopoverContentViewController: NSViewController {
         row.addArrangedSubview(spacer)
         row.addArrangedSubview(valueLabel)
 
-        var tips = ["今日：\(snapshot.todayActiveSeconds >= 60 ? DeviceUsageFormatter.formatDuration(snapshot.todayActiveSeconds) : (snapshot.state == .online ? "< 1分钟" : "--"))"]
+        usageValues.append((row, valueLabel))
+        return row
+    }
+
+    private func updateUsage(_ row: NSView, valueLabel: NSTextField, snapshot: DeviceSnapshot) {
+        let tracked = snapshot.todayActiveSeconds >= 60
+        let text = tracked ? DeviceUsageFormatter.formatDuration(snapshot.todayActiveSeconds) : (snapshot.state == .online ? "< 1分钟" : "--")
+        if valueLabel.stringValue != text {
+            valueLabel.stringValue = text
+            valueLabel.textColor = tracked ? .labelColor : .secondaryLabelColor
+        }
+        var tips = ["今日：\(text)"]
         if snapshot.yesterdayActiveSeconds >= 60 {
             tips.append("昨日：\(DeviceUsageFormatter.formatDuration(snapshot.yesterdayActiveSeconds))")
         }
-        row.toolTip = tips.joined(separator: "\n")
-
-        return row
+        let tip = tips.joined(separator: "\n")
+        if row.toolTip != tip { row.toolTip = tip }
     }
 
     private func makeShareTargetRowContent(for target: ShareTargetID) -> NSView {
@@ -2060,7 +2111,7 @@ public final class PopoverContentViewController: NSViewController {
     }
 
     private func makeDeviceCard(for snapshot: DeviceSnapshot) -> NSView {
-        let card = makeModule(cornerRadius: 24, opticsTier: .card)
+        let card = makeModule(cornerRadius: 34, opticsTier: .card)
         dashboardDynamicModules.append(card)
 
         let stack = NSStackView()
@@ -2070,13 +2121,6 @@ public final class PopoverContentViewController: NSViewController {
         stack.translatesAutoresizingMaskIntoConstraints = false
 
         let gauge = CircularGaugeView()
-        gauge.update(
-            level: snapshot.level,
-            state: snapshot.state,
-            isCharging: snapshot.isCharging,
-            isWired: snapshot.isWired
-        )
-        gauge.setAnimationsActive(isPopoverVisible)
         gaugesByDeviceID[snapshot.descriptor.id] = gauge
 
         let nameLabel = NSTextField(labelWithString: snapshot.descriptor.name)
@@ -2086,7 +2130,7 @@ public final class PopoverContentViewController: NSViewController {
         nameLabel.alignment = .center
 
         let statusLabel = NSTextField(labelWithString: snapshot.localizedStatusLabel)
-        statusLabel.font = .systemFont(ofSize: 10, weight: .regular)
+        statusLabel.font = .systemFont(ofSize: 10.5, weight: .regular)
         statusLabel.textColor = .secondaryLabelColor
         statusLabel.alignment = .center
 
@@ -2094,37 +2138,22 @@ public final class PopoverContentViewController: NSViewController {
         stack.addArrangedSubview(nameLabel)
         stack.addArrangedSubview(statusLabel)
 
-        if let estimate = snapshot.drainEstimate {
-            let runtimeStack = NSStackView()
-            runtimeStack.orientation = .vertical
-            runtimeStack.alignment = .centerX
-            runtimeStack.spacing = 1.5
-            if let continuousText = estimate.compactContinuousLabel {
-                let continuousLabel = NSTextField(labelWithString: continuousText)
-                continuousLabel.font = .monospacedDigitSystemFont(ofSize: 9.5, weight: .regular)
-                continuousLabel.textColor = .secondaryLabelColor
-                continuousLabel.lineBreakMode = .byTruncatingTail
-                continuousLabel.alignment = .center
-                runtimeStack.addArrangedSubview(continuousLabel)
-            }
-            if let realWorldText = estimate.compactRealWorldLabel {
-                let realWorldLabel = NSTextField(labelWithString: realWorldText)
-                realWorldLabel.font = .monospacedDigitSystemFont(ofSize: 9.5, weight: .regular)
-                realWorldLabel.textColor = .secondaryLabelColor
-                realWorldLabel.lineBreakMode = .byTruncatingTail
-                realWorldLabel.alignment = .center
-                runtimeStack.addArrangedSubview(realWorldLabel)
-            }
-            stack.addArrangedSubview(runtimeStack)
-            card.toolTip = "\(snapshot.descriptor.transportLabel) · \(snapshot.descriptor.usbIdentifier)\n\(estimate.tooltipText)"
-        } else if snapshot.state == .online && !snapshot.isCharging {
-            let learningLabel = NSTextField(labelWithString: "统计耗电中")
-            learningLabel.font = .systemFont(ofSize: 9.5, weight: .regular)
-            learningLabel.textColor = .secondaryLabelColor
-            learningLabel.alignment = .center
-            stack.addArrangedSubview(learningLabel)
-            card.toolTip = "\(snapshot.descriptor.transportLabel) · \(snapshot.descriptor.usbIdentifier)\n统计耗电中"
+        let runtime = NSStackView()
+        runtime.orientation = .vertical
+        runtime.alignment = .centerX
+        runtime.spacing = 1.5
+        let primary = NSTextField(labelWithString: "")
+        let secondary = NSTextField(labelWithString: "")
+        for label in [primary, secondary] {
+            label.font = .monospacedDigitSystemFont(ofSize: 10, weight: .regular)
+            label.textColor = .secondaryLabelColor
+            label.lineBreakMode = .byTruncatingTail
+            label.alignment = .center
+            runtime.addArrangedSubview(label)
         }
+        stack.addArrangedSubview(runtime)
+        tiles.append(DeviceTile(descriptor: snapshot.descriptor, card: card, status: statusLabel,
+                                runtime: runtime, primary: primary, secondary: secondary))
 
         card.bodyContainer.addSubview(stack)
         NSLayoutConstraint.activate([
@@ -2223,6 +2252,17 @@ public final class PopoverContentViewController: NSViewController {
         refreshButton.isHidden = !isDashboard
         settingsButton.isHidden = !isDashboard
 
+        // Only the current page participates in the window's layer tree. The
+        // controller retains the controls and reinstalls their width on return.
+        let activePage = container(for: currentPage)
+        if activePage.superview !== rootStack {
+            for old in allPageContainers where old.superview === rootStack {
+                rootStack.removeArrangedSubview(old)
+                old.removeFromSuperview()
+            }
+            rootStack.addArrangedSubview(activePage)
+            activePage.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
+        }
         dashboardContainer.isHidden = (currentPage != .dashboard)
         settingsRootContainer.isHidden = (currentPage != .settingsRoot)
         devicesSettingsContainer.isHidden = (currentPage != .settingsDevices)
@@ -2359,6 +2399,11 @@ public final class PopoverContentViewController: NSViewController {
         }
         pendingAppearanceSwapWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.16, execute: work)
+    }
+
+    @objc private func handleBlurSliderChanged(_ sender: NSSlider) {
+        store.backdropBlur = sender.doubleValue
+        blurValueLabel.stringValue = "\(Int((store.backdropBlur * 100).rounded()))%"
     }
 
     @objc private func handleGlassSliderChanged(_ sender: NSSlider) {

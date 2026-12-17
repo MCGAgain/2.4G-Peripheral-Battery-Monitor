@@ -33,6 +33,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
+        startMonitoring()
+    }
+
+    private func quickDropPanel() -> DropPanelController {
+        if let dropPanelController { return dropPanelController }
         let dropController = DropPanelController(store: store, dispatcher: shareDispatcher)
         dropController.onWillOpen = { [weak self] in
             self?.panelController?.close()
@@ -57,7 +62,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         dropPanelController = dropController
+        return dropController
+    }
 
+    private func dashboardPanel() -> FloatingPanelController {
+        if let panelController { return panelController }
         let contentVC = PopoverContentViewController(
             store: store,
             onRefresh: { [weak self] in
@@ -86,12 +95,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         )
         popoverContent = contentVC
-        panelController = FloatingPanelController(
+        let controller = FloatingPanelController(
             contentViewController: contentVC,
             initialAppearanceMode: store.appearanceMode,
             initialGlassTransparency: store.liquidGlassTransparency
         )
+        panelController = controller
+        return controller
+    }
 
+    private func startMonitoring() {
+        store.onBackdropBlurChange = { [weak self] amount in
+            let apply = { [weak self] in
+                guard let self else { return }
+                self.panelController?.setBackdropBlur(amount)
+                self.dropPanelController?.setBackdropBlur(amount)
+            }
+            if Thread.isMainThread { apply() } else { DispatchQueue.main.async(execute: apply) }
+        }
         store.onAppearanceChange = { [weak self] mode, transparency in
             let apply = {
                 self?.panelController?.setAppearance(mode: mode, transparency: transparency)
@@ -111,10 +132,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         store.onChange = { [weak self] in
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.statusMorphView?.isDragEnabled = self.store.quickDropEnabled
-                if !self.store.quickDropEnabled {
-                    self.dropPanelController?.close()
-                    self.statusMorphView?.forceResetToIdle()
+                let enabled = self.store.quickDropEnabled
+                if self.statusMorphView?.isDragEnabled != enabled {
+                    self.statusMorphView?.isDragEnabled = enabled
+                    if !enabled {
+                        self.dropPanelController?.close()
+                        self.statusMorphView?.forceResetToIdle()
+                    }
                 }
                 self.updateMenuBarIconIfNeeded(force: false)
                 self.syncSystemPowerSources()
@@ -206,14 +230,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             morphView.onDragEnteredFiles = { [weak self] urls in
                 guard let self, let button = self.statusItem?.button else { return false }
-                return self.dropPanelController?.beginHoverDrag(urls: urls, relativeTo: button) ?? false
+                return self.quickDropPanel().beginHoverDrag(urls: urls, relativeTo: button)
             }
             morphView.onDragExited = { [weak self] in
                 self?.dropPanelController?.handleStatusItemDragExited()
             }
             morphView.onDropFiles = { [weak self] urls in
                 guard let self, let button = self.statusItem?.button else { return false }
-                return self.dropPanelController?.handleStatusItemDrop(urls: urls, relativeTo: button) ?? false
+                return self.quickDropPanel().handleStatusItemDrop(urls: urls, relativeTo: button)
             }
 
             button.addSubview(morphView)
@@ -260,6 +284,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         swapAnimationTimer = nil
 
         let initialDevices = store.menuBarDevices
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+              initialDevices.contains(where: { $0.descriptor.id == event.deviceID }) else {
+            updateMenuBarIconIfNeeded(force: false)
+            return
+        }
         let initialLayout = store.layout
         applyMenuBarImage(
             MenuBarRenderer.renderImage(
@@ -302,11 +331,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func handleStatusItemClicked() {
-        guard let button = statusItem?.button, let panelController else { return }
+        guard let button = statusItem?.button else { return }
         if dropPanelController?.isShown == true {
             dropPanelController?.cancelSession()
             return
         }
+        let panelController = dashboardPanel()
         let opening = !panelController.isShown
         panelController.toggle(relativeTo: button)
         if opening {
@@ -336,7 +366,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard !selectedURLs.isEmpty else { return }
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
-                _ = self.dropPanelController?.presentWaitingSession(
+                _ = self.quickDropPanel().presentWaitingSession(
                     with: selectedURLs,
                     relativeTo: self.statusItem?.button
                 )
