@@ -1,82 +1,47 @@
 # BatteryMonitor
 
-轻量、原生、开源的 macOS 2.4GHz 无线键鼠电量菜单栏工具（纯 Swift + AppKit + `IOKit.hid`，零第三方依赖）。
+在 macOS 菜单栏查看 2.4 GHz 无线键盘和鼠标的电量、连接状态与充电状态。无需授予「输入监控」权限。
 
-## 特性
+[下载最新版](https://github.com/MCGAgain/2.4G-Peripheral-Battery-Monitor/releases/latest) · 预编译安装包适用于搭载 Apple 芯片、运行 macOS 13 或更高版本的 Mac。
 
-- **极低系统占用**：无 WebView、无常驻 GPU 渲染循环；实测常驻内存远低于 50 MB，空闲 CPU ≈ 0%，GPU = 0%，熄屏/锁屏自动暂停轮询。
-- **无需「输入监控」权限**：仅访问 2.4G 接收器的 Vendor-Defined HID 接口，不监听任何键鼠输入事件。
-- **原生同步到 macOS「电池」桌面小组件**：通过 IOKit 系统配件电源表（免 root、免额外权限），直接将 2.4G / 有线键鼠电量与充电状态同步到苹果原生桌面「电池」小组件与控制中心（可在设置页一键开关）。
-- **跨端隔空快传（原生拓展：AirDrop / 小米互联 / 鸿蒙星河 / 荣耀互联；实验性：vivo 互联 / OPPO 互联）**：
-  - **单图标位无缝变形**：无需额外菜单栏图标；未添加/未显示外设时菜单栏静默展示极简静态小飞机，添加外设后自动切换为电量环；将文件或文件夹拖拽至菜单栏区域时，立即锁宽并经 Apple 弹簧动效平滑变形为「小飞机 + 浮动省略号波浪」等待态（纯 `isTemplate = true` 矢量模板渲染，自动适配深浅壁纸、退出即销毁所有动画，闲置 0% GPU/CPU）。
-  - **分层毛玻璃快传浮窗**：悬停自动展开与主界面一致的毛玻璃浮窗——主行集中展示具备 macOS 原生系统共享拓展的 **AirDrop / 小米互联 / 鸿蒙星河 / 荣耀互联**；已安装且启用实验性本机互联通道时，下方独立分区展示标注「实验」徽标的 **vivo 互联 / OPPO 互联**（需目标桌面软件运行并已连接手机；OPPO 实验接口暂不支持文件夹）。移至任意目标松手直达发送，松手在菜单栏图标上则保持等待态，支持点击或按 `1`–`6` 发送（`Esc` 取消）。
-  - **主页底部快传入口与设置管理**：主面板底部内置「隔空快传 · 选择文件」按钮，浏览选择文件后直接复用同一套菜单栏等待态与分层浮窗；设置页按原生拓展与「实验性」分组管理，支持总开关、六端独立开关与状态检测（未启用一键直达系统设置，未启动/未连设备一键唤起宿主应用）。
-  - **严格零拷贝与零泄漏**：原生拓展仅传递原始 `file://` URL，vivo/OPPO 实验通道仅通过本机回环 HTTP（`127.0.0.1`）传递原始路径，均不读文件内容、不创建临时副本、零后台轮询；实测常驻进程 0 leaks。
-- **原生 Apple Liquid Glass 液态玻璃与紧凑美学设计**：
-  - 菜单栏单个图标位展示 1..N 台设备，纯黑白 `NSImage(isTemplate: true)` + **100% 透明背景**，自动随 macOS 浅色/深色壁纸切换；支持 3 种菜单栏排版（图标+环+百分比 / 上下双行紧凑 / 字母+环内数字）。
-  - **原生液态玻璃 + 程度滑动条（0%–100%）**：在 macOS 26+ 上直接调用 Apple 官方 `NSGlassEffectView`（零 WebView、闲置 0% GPU），支持在「设置 → 外观」中连续拖动滑块实时在「经典磨砂 ↔ 标准玻璃 ↔ 通透液态玻璃」间无级调节，主面板与快传浮窗统一联动，同时兼容 macOS 13–15 与系统「降低透明度」设置。
-  - 点击弹出原生紧凑详情面板（锚点平滑展开 + 轻触按压微交互），合并展示双设备电量环、今日活跃使用时长与历史走势卡片，支持多设备管理（单设备控制是否在菜单栏显示、移除断连缓存设备）。
-- **实时在线 / 充电 / 换电反馈与 `O(1)` 动态续航预估**：
-  - 休眠与唤醒秒级响应（支持小米 `0x0A` 硬件中断推送、融圆 30s 本地接收器快检与零权限休眠唤醒探测）。
-  - **双维度耗电速度、今日使用时长与 `O(1)` 极值过滤（零新增轮询）**：
-    - **连续使用时长（按小时，不含待机）**：仅统计活跃在线时段，伴随电量实际变化更新（不新增轮询）；采用 **`O(1)` 指数移动方差（EWMV）+ 连续确认 Huber 极值抑制**，自动压制单次 ADC 异常毛刺，同时在连续两次负载变化（如开关键盘背光）时快速收敛；设备休眠或 Mac 息屏/睡眠后立即冻结；
-    - **实际待机时长（按天，含日常待机）**：以跨日满周期（`≥ 20 小时`）净掉电自动累计日均耗电率（兼容每天掉电的键盘与多天才掉 1% 的干电池鼠标）；
-    - **延迟充电确认（防电压回弹）**：Mac USB 有线充电拔线回升或无线暴涨 `≥ +15%` 立即清空进入「统计耗电中」等待首次真实掉电；无线 `+3%～+14%` 需在活跃使用下站稳满 10 分钟才确认充电，彻底免疫锂电静置电压回弹；
-    - **键鼠今日使用时长小卡片**：直接复用已有在线时间增量 `O(1)` 累加（零新轮询、零输入监控权限、稳态轮询零磁盘写入），直观呈现今日/昨日活跃使用时长；电量历史按 **24 小时 TTL + 48 点上限**、耗电模型按 **7 天无活跃 TTL** 自动清理，零磁盘日志。
-  - 融圆三模键盘切换至 USB 有线充电时自动合并同一设备并秒级显示充电状态（弹窗打开时带柔和呼吸光环，关闭即销毁）。
-  - 干电池鼠标换电（电量跳升 `≥ +15%`）自动重置历史、耗电模型与提醒，并播放一次性环形注满动效与系统通知。
-- **三档原生低电量提醒**：电量降至 **20% / 10% / 5%** 时通过 macOS 通知中心各提醒一次，带 `+5%` 防抖滞回与跨档合并防刷屏，自动区分可充电设备（提示「充电」）与干电池设备（提示「更换电池」）。
-- **插件化 2.4G 驱动架构**：内置 **Rongyuan（融圆）90 款 2.4G 接收器 + 105 款有线充电驱动** 与 **小米无线鼠标 4 Pro 驱动**，便于社区按协议新增更多外设。
+## 设备兼容性
 
-## 已支持设备
+| 设备 | 连接方式 | USB ID（VID:PID） |
+| --- | --- | --- |
+| Akko Air 01 | 2.4 GHz 接收器 | `38EE:0004` |
+| Akko Air 01 | USB 有线充电 | `38EE:0005` |
+| 小米无线鼠标 4 Pro（XMWXMS04PYM） | 2.4 GHz 接收器 | `2717:50FC` |
 
-| 驱动模块 | 覆盖范围 | 说明 |
-| :--- | :--- | :--- |
-| `RongyuanDriver` | **Akko Air 01** (`38EE:0004`) 及 **90 款融圆 2.4G 接收器**（Attack Shark、AJAZZ、EWEADN 等） | 自动识别同接收器下的键盘与鼠标槽位 |
-| `RongyuanWiredDriver` | **Akko Air 01** (`38EE:0005`) 及 **105 款融圆有线键盘** | 切至 USB 有线档自动与 2.4G 设备合并并显示充电状态 |
-| `XiaomiMouseDriver` | **小米无线鼠标 4 Pro** (`2717:50FC`, `XMWXMS04PYM`) | 精确 1% 干电池电量读取 + `0x0A` 休眠/唤醒硬件推送 |
+其他采用融圆（Rongyuan）方案的键鼠，可在 Mac 的「系统信息 → USB」中查看厂商 ID 和产品 ID，对照[接收器列表](Sources/BatteryCore/Drivers/RongyuanDriver.swift)或[有线键盘列表](Sources/BatteryCore/Drivers/RongyuanWiredDriver.swift)确认兼容性。
 
-## 安装与打包
+## 安装
 
-### 直接下载（推荐）
+1. 打开下载的 `BatteryMonitor-*-arm64.dmg`，将 `BatteryMonitor.app` 拖入「应用程序」。
+2. 启动 BatteryMonitor，接入兼容的 USB 接收器，点击菜单栏图标查看设备详情。
 
-前往 [GitHub Releases](https://github.com/MCGAgain/2.4G-Peripheral-Battery-Monitor/releases/latest) 下载最新的 `BatteryMonitor-*-arm64.dmg`，双击打开后把 `BatteryMonitor.app` 拖入 `Applications` 即可。
+安装包采用本地签名，未经 Apple 公证。若首次启动时 macOS 提示无法验证开发者，请确认下载来源后，前往「系统设置 → 隐私与安全性」点击「仍要打开」。
 
-> **首次打开说明**：安装包使用 ad-hoc 本地签名（未付费 Apple Developer 公证）。若 macOS 提示“无法验证开发者”，在「系统设置 → 隐私与安全性」底部点击「仍要打开」即可。
+## 主要功能
 
-### 从源码构建 `.dmg`
+- **多设备显示**：选择在菜单栏显示的键鼠，也可将电量同步到 macOS「电池」小组件。
+- **续航估算**：查看电量走势和每日活跃时长，分别估算连续使用和日常使用时的剩余续航。
+- **低电量提醒**：电量降至 20%、10% 和 5% 时，通过通知中心提醒充电或更换电池。
+- **隔空快传**：将文件或文件夹拖到菜单栏图标，选择 AirDrop、小米互联、鸿蒙星河或荣耀互联发送。
 
-需要 macOS 13.0+ 与 Xcode Command Line Tools（Swift 5.9+）：
+vivo 互联和 OPPO 互联为实验性快传功能，需先启动对应的 Mac 客户端并连接手机。OPPO 互联暂不支持发送文件夹。
+
+## 从源码构建
+
+安装 Xcode 命令行工具（Swift 5.9 或更高版本），在仓库根目录运行：
 
 ```bash
-bash scripts/build-dmg.sh
+swift run BatteryMonitor --probe  # 探测本机接收器
+swift test                        # 运行单元测试
+bash scripts/build-dmg.sh         # 运行测试并生成 arm64 安装包
 ```
 
-打包产物位于 `dist/BatteryMonitor-*-arm64.dmg`，双击打开后拖入 `Applications` 即可。
+安装包输出到 `dist/`。如需添加设备支持，请在 [Drivers](Sources/BatteryCore/Drivers/) 中实现 `HIDBatteryDriver`，在 [DriverRegistry.default](Sources/BatteryCore/Drivers/DriverRegistry.swift) 中注册，并补充[报文解析测试](Tests/BatteryCoreTests/)。
 
-### GitHub Actions 自动构建与发布 Release
+## 许可证
 
-仓库已内置 [CI](.github/workflows/ci.yml) 与 [Release](.github/workflows/release.yml) 工作流：
-- 推送或提交 PR 到 `main` 时自动在 Apple Silicon macOS runner 上运行 `swift test` 并验证打包 `.dmg`。
-- 推送版本标签即可自动构建签名 `.dmg`、生成 `.sha256` 校验文件并通过 GitHub CLI (`gh release create`) 发布 Release：
-
-```bash
-git tag v1.0.0
-git push origin v1.0.0
-```
-
-### 命令行快速探测本机接收器
-
-```bash
-swift run BatteryMonitor --probe
-```
-
-## 贡献新的 2.4G 设备驱动
-
-1. 在 `Sources/BatteryCore/Drivers/` 下新增一个遵循 `HIDBatteryDriver` 协议的驱动文件（只需实现 `matchCriteria`、`matches(_:)`、`poll(info:session:)`）。
-2. 在 `Sources/BatteryCore/Drivers/DriverRegistry.swift` 的 `DriverRegistry.default` 中注册该驱动。
-3. 在 `Tests/BatteryCoreTests/` 中补充报文解析单元测试，运行 `swift test` 确认全部通过后提交 PR。
-
-## 开源协议
-
-[MIT License](LICENSE)
+[MIT](LICENSE)
