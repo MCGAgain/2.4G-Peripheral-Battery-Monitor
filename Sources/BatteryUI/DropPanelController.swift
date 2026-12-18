@@ -2,6 +2,24 @@ import AppKit
 import BatteryCore
 import QuartzCore
 
+// MARK: - Quick Drop Non-Activating Panel
+
+/// Borderless non-activating panel for Quick Drop that preserves active window appearance
+/// while ordered front without activating the app during external hover-drags, preventing
+/// macOS 26/27 `NSGlassEffectView` from falling back to its flat subdued blur state.
+private final class QuickDropPanel: NSPanel {
+    var onCancel: (() -> Void)?
+
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+
+    @objc var _hasActiveAppearance: Bool { true }
+
+    override func cancelOperation(_ sender: Any?) {
+        onCancel?()
+    }
+}
+
 // MARK: - Panel Drag Envelope View
 
 private final class DropPanelContainerView: NSView {
@@ -418,7 +436,7 @@ public final class DropPanelController {
     public var onWillOpen: (() -> Void)?
     public var onSessionStateChanged: ((QuickDropSessionState, StatusItemMorphView.ExitStyle?) -> Void)?
 
-    private let panel: NonActivatingPanel
+    private let panel: QuickDropPanel
     private let surfaceHost: PanelSurfaceHost
     private let dropGlassModule: AdaptiveGlassModuleView
     private var moduleTopConstraint: NSLayoutConstraint?
@@ -483,6 +501,8 @@ public final class DropPanelController {
     internal var vibrancyMaskImageForTesting: NSImage? { surfaceHost.classicMaskImageForTesting }
     internal var isUsingNativeLiquidGlassForTesting: Bool { surfaceHost.isUsingNativeLiquidGlassForTesting }
     internal var panelContentViewIsSurfaceForTesting: Bool { surfaceHost.panelContentViewIsSurfaceForTesting }
+    internal var dropGlassModuleForTesting: AdaptiveGlassModuleView { dropGlassModule }
+    internal var isPanelKeyWindowForTesting: Bool { panel.isKeyWindow }
 
     internal func handlePanelDragEnteredForTesting() {
         handlePanelDragEntered()
@@ -516,7 +536,7 @@ public final class DropPanelController {
         self.isDragButtonHeld = isDragButtonHeld
 
         let initialRect = NSRect(x: 0, y: 0, width: 312, height: 152)
-        self.panel = NonActivatingPanel(
+        self.panel = QuickDropPanel(
             contentRect: initialRect,
             styleMask: [.nonactivatingPanel, .borderless, .fullSizeContentView],
             backing: .buffered,

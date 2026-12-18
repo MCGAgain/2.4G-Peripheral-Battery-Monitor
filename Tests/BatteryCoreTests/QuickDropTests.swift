@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 import XCTest
 @testable import BatteryCore
 @testable import BatteryUI
@@ -794,5 +795,91 @@ final class QuickDropTests: XCTestCase {
         XCTAssertTrue(controller.handleGlobalClickForTesting(at: NSPoint(x: 10, y: 10), anchorFrame: nil))
         XCTAssertFalse(controller.isShown)
         XCTAssertEqual(controller.stateForTesting, .idle)
+    }
+
+    func testDropPanelHoverDragUsesActiveLiquidGlassMatchingWaitingSession() throws {
+        try XCTSkipUnless(
+            LiquidGlassSurfaceView.supportsNativeLiquidGlass
+                && !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        )
+
+        let store = makeIsolatedStore()
+        let dispatcher = MockShareDispatcher()
+        let controller = DropPanelController(store: store, dispatcher: dispatcher, isDragButtonHeld: { false })
+        defer { controller.close() }
+
+        let file = makeTempFile(named: "hover-glass.png")
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+
+        struct GlassMetrics {
+            let outerRefraction: Double
+            let blurRadius: Double
+            let sdfRimOpacities: [Float]
+        }
+
+        func measureGlassMetrics() throws -> GlassMetrics {
+            let module = controller.dropGlassModuleForTesting
+            for _ in 0..<4 {
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.04))
+                module.window?.contentView?.layoutSubtreeIfNeeded()
+                CATransaction.flush()
+            }
+
+            let glassView = try XCTUnwrap(
+                module.subviews.first { NSStringFromClass(type(of: $0)).contains("NSGlassEffectView") },
+                "DropPanel must host an active NSGlassEffectView"
+            )
+            let rootLayer = try XCTUnwrap(glassView.layer)
+
+            var outerRefraction: Double?
+            var blurRadius: Double?
+            var sdfRimOpacities: [Float] = []
+
+            func walk(_ layer: CALayer) {
+                if let filters = layer.filters {
+                    for filter in filters {
+                        if let obj = filter as? NSObject,
+                           (obj.value(forKey: "type") as? String) == "glassBackground" {
+                            outerRefraction = (obj.value(forKey: "inputOuterRefractionAmount") as? NSNumber)?.doubleValue
+                            blurRadius = (obj.value(forKey: "inputBlurRadius") as? NSNumber)?.doubleValue
+                        }
+                    }
+                }
+                if NSStringFromClass(type(of: layer)) == "CASDFLayer",
+                   let filters = layer.filters,
+                   !filters.isEmpty {
+                    sdfRimOpacities.append(layer.opacity)
+                }
+                for sublayer in layer.sublayers ?? [] {
+                    walk(sublayer)
+                }
+            }
+            walk(rootLayer)
+
+            return GlassMetrics(
+                outerRefraction: try XCTUnwrap(outerRefraction, "Missing glassBackground inputOuterRefractionAmount"),
+                blurRadius: try XCTUnwrap(blurRadius, "Missing glassBackground inputBlurRadius"),
+                sdfRimOpacities: sdfRimOpacities
+            )
+        }
+
+        XCTAssertTrue(controller.beginHoverDrag(urls: [file], relativeTo: nil))
+        XCTAssertTrue(controller.isShown)
+        XCTAssertTrue(controller.isUsingNativeLiquidGlassForTesting)
+        XCTAssertTrue(controller.dropGlassModuleForTesting.isSpecularOpticsActiveForTesting)
+        XCTAssertFalse(controller.isPanelKeyWindowForTesting, "Hover-drag must not steal key focus from source app")
+
+        let hoverMetrics = try measureGlassMetrics()
+        XCTAssertGreaterThan(hoverMetrics.outerRefraction, 0)
+        XCTAssertEqual(hoverMetrics.blurRadius, 0, accuracy: 0.001)
+        XCTAssertFalse(hoverMetrics.sdfRimOpacities.isEmpty)
+        XCTAssertTrue(hoverMetrics.sdfRimOpacities.allSatisfy { $0 > 0.5 }, "Hover-drag glass rim opacities must stay active: \(hoverMetrics.sdfRimOpacities)")
+
+        XCTAssertTrue(controller.presentWaitingSession(with: [file], relativeTo: nil))
+        let waitingMetrics = try measureGlassMetrics()
+        XCTAssertGreaterThan(waitingMetrics.outerRefraction, 0)
+        XCTAssertEqual(waitingMetrics.blurRadius, 0, accuracy: 0.001)
+        XCTAssertTrue(waitingMetrics.sdfRimOpacities.allSatisfy { $0 > 0.5 })
+        XCTAssertEqual(hoverMetrics.outerRefraction, waitingMetrics.outerRefraction, accuracy: 0.01)
     }
 }
