@@ -3,7 +3,7 @@ import BatteryCore
 import BatteryUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    private let store = BatteryStore()
+    private let store = BatteryStore(diagnosticLogger: .shared)
     private let integrations = SystemIntegrations()
     private let powerSourceBridge = SystemPowerSourceBridge()
     private let shareDispatcher = SystemFileShareDispatcher()

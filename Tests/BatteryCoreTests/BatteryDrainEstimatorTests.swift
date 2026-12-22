@@ -217,11 +217,11 @@ final class BatteryDrainEstimatorTests: XCTestCase {
         XCTAssertEqual(state.currentEstimate(isAsleep: false)!.drainRatePerHour!, 2.0, accuracy: 0.05)
     }
 
-    /// Plan B regression test:
-    /// 1. Akko Air 01 resting +3% bounce (58% -> 61% idle 15.5m -> 58% in 31s) is silently discarded.
-    /// 2. Genuine wireless charge (+3%..+14%) sustained for >= 10 min active load confirms & resets to nil ("统计耗电中").
+    /// Wireless charge & bounce guard regression test:
+    /// 1. +3%..+9% wireless voltage rebounds (even sustained > 10 min) NEVER wipe learned models.
+    /// 2. +10%..+14% resting bounce that collapses back is cancelled; sustained >= 10 min active confirms & resets.
     /// 3. If no drop occurs after reset, estimate remains nil (never fabricated without a battery drop!).
-    /// 4. Immediate reset on >= +15% jump; impossible >25%/h snap-back rejected.
+    /// 4. Immediate reset on >= +15% jump; impossible -3% in 120s (90%/h) stays pending without shifting anchor.
     func testPlanBDelayedChargeConfirmationRejectsRestingBounceAndConfirmsSustainedActiveCharge() {
         var state = BatteryDrainState()
         var now = t0
@@ -237,56 +237,192 @@ final class BatteryDrainEstimatorTests: XCTestCase {
         let learnedRate = state.currentEstimate(isAsleep: false)!.drainRatePerHour!
         XCTAssertEqual(learnedRate, 1.0, accuracy: 0.05)
 
-        // 1. Real-world Akko resting bounce: 58% -> 61% (+3%), sits idle 15.5m (gap > 900s), snaps back in 31s!
-        now = now.addingTimeInterval(168)
-        state.recordOnline(level: 61, at: now, powerSource: .rechargeable)
-        XCTAssertEqual(state.pendingChargeLevel, 61)
-        XCTAssertEqual(state.currentEstimate(isAsleep: false)!.drainRatePerHour!, learnedRate, accuracy: 0.01)
-
-        now = now.addingTimeInterval(930) // > 900s idle gap -> 0 active confirmation time added!
-        state.recordOnline(level: 61, at: now, powerSource: .rechargeable)
-        XCTAssertEqual(state.pendingChargeActiveSeconds, 0)
-        XCTAssertEqual(state.currentEstimate(isAsleep: false)!.drainRatePerHour!, learnedRate, accuracy: 0.01)
-
-        now = now.addingTimeInterval(31) // snaps back to 58% under load!
-        state.recordOnline(level: 58, at: now, powerSource: .rechargeable)
-        XCTAssertNil(state.pendingChargeLevel, "Collapsing back to anchor must clear pending charge as resting bounce")
+        // 1. Real-world Akko +3%..+5% voltage rebound sustained for 20+ min active MUST NOT wipe learned model!
+        now = now.addingTimeInterval(180)
+        state.recordOnline(level: 61, at: now, powerSource: .rechargeable) // +3%
+        XCTAssertNil(state.pendingChargeLevel, "+3% wireless rise must be ignored as voltage rebound")
+        for _ in 0..<4 {
+            now = now.addingTimeInterval(300)
+            state.recordOnline(level: 63, at: now, powerSource: .rechargeable) // +5% sustained 20 min
+        }
+        XCTAssertNil(state.pendingChargeLevel)
         XCTAssertEqual(state.anchorLevel, 58)
         XCTAssertEqual(state.currentEstimate(isAsleep: false)!.drainRatePerHour!, learnedRate, accuracy: 0.01)
 
-        // 2. Genuine wall-charger +4% top-up (58% -> 62%) sustained across 10 full minutes of active use
+        // 2a. +10% resting bounce that sits idle > 900s and collapses back to 58% -> cancelled cleanly
+        now = now.addingTimeInterval(168)
+        state.recordOnline(level: 68, at: now, powerSource: .rechargeable) // +10%
+        XCTAssertEqual(state.pendingChargeLevel, 68)
+        now = now.addingTimeInterval(930) // > 900s idle gap -> 0 active confirmation time added
+        state.recordOnline(level: 68, at: now, powerSource: .rechargeable)
+        XCTAssertEqual(state.pendingChargeActiveSeconds, 0)
+        now = now.addingTimeInterval(31) // snaps back to 58%
+        state.recordOnline(level: 58, at: now, powerSource: .rechargeable)
+        XCTAssertNil(state.pendingChargeLevel)
+        XCTAssertEqual(state.currentEstimate(isAsleep: false)!.drainRatePerHour!, learnedRate, accuracy: 0.01)
+
+        // 2b. Genuine wall-charger +10% top-up (58% -> 68%) sustained across 10 full minutes of active use
         now = now.addingTimeInterval(300)
-        state.recordOnline(level: 62, at: now, powerSource: .rechargeable)
-        XCTAssertEqual(state.pendingChargeLevel, 62)
+        state.recordOnline(level: 68, at: now, powerSource: .rechargeable)
+        XCTAssertEqual(state.pendingChargeLevel, 68)
 
         // After 5 active minutes -> still pending confirmation
         now = now.addingTimeInterval(300)
-        state.recordOnline(level: 62, at: now, powerSource: .rechargeable)
+        state.recordOnline(level: 68, at: now, powerSource: .rechargeable)
         XCTAssertNotNil(state.currentEstimate(isAsleep: false))
 
         // After 10 active minutes (total 600s) -> confirmed real charge -> resets to nil ("统计耗电中")!
         now = now.addingTimeInterval(300)
-        let confirmedChanged = state.recordOnline(level: 62, at: now, powerSource: .rechargeable)
+        let confirmedChanged = state.recordOnline(level: 68, at: now, powerSource: .rechargeable)
         XCTAssertTrue(confirmedChanged)
         XCTAssertNil(state.currentEstimate(isAsleep: false), "Confirmed charge must reset drain models to learning state")
-        XCTAssertEqual(state.anchorLevel, 62)
+        XCTAssertEqual(state.anchorLevel, 68)
 
         // 3. Another 15 minutes pass with NO battery drop -> MUST remain nil (never invent estimate without drop!)
         for _ in 0..<3 {
             now = now.addingTimeInterval(300)
-            state.recordOnline(level: 62, at: now, powerSource: .rechargeable)
+            state.recordOnline(level: 68, at: now, powerSource: .rechargeable)
         }
         XCTAssertNil(state.currentEstimate(isAsleep: false))
 
         // 4. Immediate >= +15% charge jump resets cleanly, and a physically impossible -3% snap-back
-        //    in 120s (90%/h > 25%/h) right after reset is rejected instead of creating a fake estimate!
+        //    in 120s (90%/h > 25%/h) right after reset is held in pendingDrop without dragging anchor down!
         now = now.addingTimeInterval(300)
-        state.recordOnline(level: 80, at: now, powerSource: .rechargeable) // +18% immediate reset -> acc = 0
+        state.recordOnline(level: 85, at: now, powerSource: .rechargeable) // +17% immediate reset -> acc = 0
         XCTAssertNil(state.emaDrainRatePerHour)
         now = now.addingTimeInterval(120)
-        state.recordOnline(level: 77, at: now, powerSource: .rechargeable) // -3% in 120s = 90%/h!
+        state.recordOnline(level: 82, at: now, powerSource: .rechargeable) // -3% in 120s = 90%/h!
         XCTAssertNil(state.emaDrainRatePerHour, "Implausible 90%/h snap-back must be rejected")
-        XCTAssertEqual(state.anchorLevel, 77)
+        XCTAssertEqual(state.anchorLevel, 85, "Suspicious dip must hold anchorLevel unchanged until confirmed")
+        XCTAssertEqual(state.pendingDropLevel, 82)
+    }
+
+    func testDipAndReboundDoesNotPullAnchorDownOrTriggerFalseChargeReset() {
+        var state = BatteryDrainState()
+        var now = t0
+        var events: [String] = []
+
+        // Establish steady 1.0%/h at 56%
+        state.recordOnline(level: 57, at: now, powerSource: .rechargeable)
+        for _ in 0..<11 {
+            now = now.addingTimeInterval(300)
+            state.recordOnline(level: 57, at: now, powerSource: .rechargeable)
+        }
+        now = now.addingTimeInterval(300)
+        state.recordOnline(level: 56, at: now, powerSource: .rechargeable)
+        let learnedRate = state.currentEstimate(isAsleep: false)!.drainRatePerHour!
+        XCTAssertEqual(learnedRate, 1.0, accuracy: 0.05)
+
+        // Active for 30 min at 56%, then temporary voltage dip 56% -> 53% (-3%) for 4 min, then rebound to 56%
+        for _ in 0..<6 {
+            now = now.addingTimeInterval(300)
+            state.recordOnline(level: 56, at: now, powerSource: .rechargeable)
+        }
+        now = now.addingTimeInterval(120)
+        state.recordOnline(level: 53, at: now, powerSource: .rechargeable) { events.append($0.event) }
+        XCTAssertEqual(state.anchorLevel, 56, "Transient -3% dip must not pull anchorLevel down")
+        XCTAssertEqual(state.pendingDropLevel, 53)
+
+        now = now.addingTimeInterval(240) // 4 min < 5 min confirmation threshold
+        state.recordOnline(level: 53, at: now, powerSource: .rechargeable) { events.append($0.event) }
+        XCTAssertEqual(state.anchorLevel, 56)
+
+        // Voltage recovers to true 56% and stays at 56% for 30+ min
+        now = now.addingTimeInterval(120)
+        state.recordOnline(level: 56, at: now, powerSource: .rechargeable) { events.append($0.event) }
+        XCTAssertNil(state.pendingDropLevel)
+        XCTAssertEqual(state.anchorLevel, 56)
+        XCTAssertEqual(events, ["drop_pending", "drop_rebounded"])
+
+        for _ in 0..<6 {
+            now = now.addingTimeInterval(300)
+            state.recordOnline(level: 56, at: now, powerSource: .rechargeable) { events.append($0.event) }
+        }
+        XCTAssertNotNil(state.currentEstimate(isAsleep: false), "Dip-and-rebound must never reset estimate to nil")
+        XCTAssertEqual(state.currentEstimate(isAsleep: false)!.drainRatePerHour!, learnedRate, accuracy: 0.01)
+    }
+
+    func testSustainedMultiPercentDropConfirmsAfterFiveMinutesActive() {
+        var state = BatteryDrainState()
+        var now = t0
+        var events: [String] = []
+
+        // Start at 60%, active 1 hour, then drop straight to 57% (-3%) and stay at 57% for 5 min active
+        state.recordOnline(level: 60, at: now, powerSource: .rechargeable)
+        for _ in 0..<12 {
+            now = now.addingTimeInterval(300)
+            state.recordOnline(level: 60, at: now, powerSource: .rechargeable)
+        }
+
+        now = now.addingTimeInterval(300)
+        state.recordOnline(level: 57, at: now, powerSource: .rechargeable) { events.append($0.event) }
+        XCTAssertEqual(state.anchorLevel, 60)
+        XCTAssertEqual(state.pendingDropLevel, 57)
+
+        now = now.addingTimeInterval(300) // 5 min active at 57% -> confirms!
+        let changed = state.recordOnline(level: 57, at: now, powerSource: .rechargeable) { events.append($0.event) }
+        XCTAssertTrue(changed)
+        XCTAssertNil(state.pendingDropLevel)
+        XCTAssertEqual(state.anchorLevel, 57)
+        XCTAssertNotNil(state.currentEstimate(isAsleep: false))
+        XCTAssertEqual(events, ["drop_pending", "drop_confirmed"])
+    }
+
+    func testRollingDiagnosticLoggerWritesEventsPrunesAfterThreeDaysAndAvoidsSteadyPollSpam() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("batterymonitor-log-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 8 * 3600)!
+
+        let logger = BatteryDiagnosticLogger(directory: tempDir, retentionDays: 3, calendar: cal)
+        let d1 = cal.date(from: DateComponents(year: 2026, month: 12, day: 18, hour: 10, minute: 0))!
+        let d2 = cal.date(from: DateComponents(year: 2026, month: 12, day: 19, hour: 10, minute: 0))!
+        let d3 = cal.date(from: DateComponents(year: 2026, month: 12, day: 20, hour: 10, minute: 0))!
+        let d4 = cal.date(from: DateComponents(year: 2026, month: 12, day: 21, hour: 10, minute: 0))!
+
+        logger.log(deviceID: keyboard.id, deviceName: keyboard.name, event: "level_changed", at: d1, level: 60)
+        logger.log(deviceID: keyboard.id, deviceName: keyboard.name, event: "level_changed", at: d2, level: 59)
+        logger.log(deviceID: keyboard.id, deviceName: keyboard.name, event: "level_changed", at: d3, level: 58)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: logger.logFileURL(for: d1).path))
+
+        // Writing on Day 4 must prune Day 1 while retaining Days 2, 3, 4 (3 calendar days total)
+        logger.log(deviceID: keyboard.id, deviceName: keyboard.name, event: "level_changed", at: d4, level: 57)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: logger.logFileURL(for: d1).path), "Logs older than 3 days must be pruned")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: logger.logFileURL(for: d2).path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: logger.logFileURL(for: d3).path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: logger.logFileURL(for: d4).path))
+
+        // End-to-end BatteryStore integration: steady 30s polls emit zero extra lines, while dip/rebound & USB charge log cleanly
+        let suite = "test.drain.logger.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = BatteryStore(defaults: defaults, diagnosticLogger: logger, now: d4)
+        var now = d4
+        store.applyDeviceUpdates([DriverPollResult(descriptor: keyboard, reading: .online(level: 56))], at: now)
+        let logURL = logger.logFileURL(for: d4)
+        let linesAfterInitial = try String(contentsOf: logURL, encoding: .utf8).split(separator: "\n").count
+
+        // 10 unchanged 30s polls -> ZERO additional log lines
+        for _ in 0..<10 {
+            now = now.addingTimeInterval(30)
+            store.applyDeviceUpdates([DriverPollResult(descriptor: keyboard, reading: .online(level: 56))], at: now)
+        }
+        let linesAfterSteady = try String(contentsOf: logURL, encoding: .utf8).split(separator: "\n").count
+        XCTAssertEqual(linesAfterSteady, linesAfterInitial, "Unchanged 30s polls must not spam diagnostic logs")
+
+        // Dip 56 -> 53 -> 56 logs drop_pending and drop_rebounded
+        now = now.addingTimeInterval(60)
+        store.applyDeviceUpdates([DriverPollResult(descriptor: keyboard, reading: .online(level: 53))], at: now)
+        now = now.addingTimeInterval(60)
+        store.applyDeviceUpdates([DriverPollResult(descriptor: keyboard, reading: .online(level: 56))], at: now)
+
+        let rawContent = try String(contentsOf: logURL, encoding: .utf8)
+        XCTAssertTrue(rawContent.contains("\"event\":\"drop_pending\""))
+        XCTAssertTrue(rawContent.contains("\"event\":\"drop_rebounded\""))
     }
 
     func testConfirmedUSBWiredChargingResetsOnUnplugWhenBatteryIncreased() {

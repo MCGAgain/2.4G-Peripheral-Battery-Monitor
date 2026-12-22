@@ -151,17 +151,35 @@ public struct BatteryDrainEstimate: Equatable, Sendable {
     }
 }
 
-/// Strictly O(1) time and O(1) space dual-horizon battery drain & daily active-usage estimator (~160 bytes/device).
+/// Lightweight diagnostic transition emitted by `BatteryDrainState.recordOnline(...)`
+/// when a notable estimator decision occurs (drop accepted/pending/rebounded/rejected,
+/// charge pending/cancelled/reset, daily rollover, stale prune).
+public struct BatteryDrainTransition: Equatable, Sendable {
+    public let event: String
+    public let rawRatePerHour: Double?
+    public let note: String?
+
+    public init(event: String, rawRatePerHour: Double? = nil, note: String? = nil) {
+        self.event = event
+        self.rawRatePerHour = rawRatePerHour
+        self.note = note
+    }
+}
+
+/// Strictly O(1) time and O(1) space dual-horizon battery drain & daily active-usage estimator (~176 bytes/device).
 ///
 /// Algorithm highlights:
 /// - **Zero extra polling**: piggybacks solely on existing battery polls; visible runtime estimates
 ///   refresh only on actual battery drops, confirmed charges, or >= 20h daily rollovers.
-/// - **Plan B delayed charge confirmation**:
-///   - Confirmed USB wired charging (via `BatteryStore`) or wireless jumps `>= +15%` reset immediately
-///     and show "统计耗电中" until the first genuine post-charge battery drop occurs.
-///   - Moderate wireless rises (`+3%..+14%`) require **10 minutes of sustained active usage** without
-///     collapsing back down before resetting; resting lithium voltage rebounds (even lasting 15+ min
-///     while idle before collapsing in seconds under load) are silently discarded with zero data loss.
+/// - **Bidirectional voltage-bounce & dip debounce**:
+///   - Suspicious drops (`>= 2%` single step, `< 2m/%`, or `> 25%/h`) hold `anchorLevel` unchanged
+///     in a pending state until sustained for **5 minutes of active usage** (`300s`). Transient
+///     voltage dips (e.g. `56% -> 53% -> 56%`) are discarded on rebound with zero anchor shift or
+///     false charge resets. Normal `-1%` drops (`>= 2m`) commit immediately.
+///   - Confirmed USB wired charging (via `BatteryStore` / `RongyuanWiredDriver`) or large wireless
+///     jumps `>= +15%` reset immediately and show "统计耗电中" until the first post-charge drop.
+///   - Moderate wireless rises (`+10%..+14%`) require **10 minutes of sustained active usage**
+///     before resetting; `+1%..+9%` wireless voltage rebounds never wipe learned models.
 /// - **O(1) EWMV + Consecutive Huber Outlier Guard**:
 ///   - Tracks exponentially weighted variance (`emaVariance`) alongside `emaDrainRatePerHour`.
 ///   - One-off extreme anomalies (`|z| > 2.5` after `dropCount >= 3`) are Huber-winsorized with tiny
@@ -174,7 +192,9 @@ public struct BatteryDrainState: Codable, Equatable, Sendable {
     // Active continuous estimator constants
     public static let maxContinuousActiveGap: TimeInterval = 900.0            // 15 min
     public static let minDropIntervalPerPercentSeconds: TimeInterval = 120.0  // reject <2m/% ADC snap-back glitches
-    public static let pendingChargeMinRise: Int = 3                           // +3%..+14% -> delayed active confirmation
+    public static let pendingDropMultiPercentThreshold: Int = 2               // >= -2% jump requires active confirmation
+    public static let pendingDropConfirmActiveSeconds: TimeInterval = 300.0   // 5 min active confirmation for suspicious drops
+    public static let pendingChargeMinRise: Int = 10                          // +10%..+14% -> delayed active confirmation
     public static let immediateChargeMinRise: Int = 15                        // >= +15% -> immediate charge/swap reset
     public static let pendingChargeConfirmActiveSeconds: TimeInterval = 600.0 // 10 min active load confirmation
     public static let minDrainRatePerHour: Double = 0.02                      // ~208 days continuous max
@@ -213,6 +233,10 @@ public struct BatteryDrainState: Codable, Equatable, Sendable {
     public var cachedRemainingSeconds: Double?
     public var lastEstimateUpdatedAt: Date?
 
+    // Delayed suspicious-drop confirmation state (O(1))
+    public var pendingDropLevel: Int?
+    public var pendingDropActiveSeconds: Double
+
     // Plan B delayed wireless charge confirmation state (O(1))
     public var pendingChargeLevel: Int?
     public var pendingChargeActiveSeconds: Double
@@ -246,6 +270,8 @@ public struct BatteryDrainState: Codable, Equatable, Sendable {
         case dropCount
         case cachedRemainingSeconds
         case lastEstimateUpdatedAt
+        case pendingDropLevel
+        case pendingDropActiveSeconds
         case pendingChargeLevel
         case pendingChargeActiveSeconds
         case dailyAnchorLevel
@@ -270,6 +296,8 @@ public struct BatteryDrainState: Codable, Equatable, Sendable {
         dropCount: Int = 0,
         cachedRemainingSeconds: Double? = nil,
         lastEstimateUpdatedAt: Date? = nil,
+        pendingDropLevel: Int? = nil,
+        pendingDropActiveSeconds: Double = 0,
         pendingChargeLevel: Int? = nil,
         pendingChargeActiveSeconds: Double = 0,
         dailyAnchorLevel: Int? = nil,
@@ -292,6 +320,8 @@ public struct BatteryDrainState: Codable, Equatable, Sendable {
         self.dropCount = dropCount
         self.cachedRemainingSeconds = cachedRemainingSeconds
         self.lastEstimateUpdatedAt = lastEstimateUpdatedAt
+        self.pendingDropLevel = pendingDropLevel
+        self.pendingDropActiveSeconds = pendingDropActiveSeconds
         self.pendingChargeLevel = pendingChargeLevel
         self.pendingChargeActiveSeconds = pendingChargeActiveSeconds
         self.dailyAnchorLevel = dailyAnchorLevel
@@ -318,6 +348,8 @@ public struct BatteryDrainState: Codable, Equatable, Sendable {
         self.dropCount = try c.decodeIfPresent(Int.self, forKey: .dropCount) ?? 0
         self.cachedRemainingSeconds = try c.decodeIfPresent(Double.self, forKey: .cachedRemainingSeconds)
         self.lastEstimateUpdatedAt = try c.decodeIfPresent(Date.self, forKey: .lastEstimateUpdatedAt)
+        self.pendingDropLevel = try c.decodeIfPresent(Int.self, forKey: .pendingDropLevel)
+        self.pendingDropActiveSeconds = try c.decodeIfPresent(Double.self, forKey: .pendingDropActiveSeconds) ?? 0
         self.pendingChargeLevel = try c.decodeIfPresent(Int.self, forKey: .pendingChargeLevel)
         self.pendingChargeActiveSeconds = try c.decodeIfPresent(Double.self, forKey: .pendingChargeActiveSeconds) ?? 0
         self.dailyAnchorLevel = try c.decodeIfPresent(Int.self, forKey: .dailyAnchorLevel)
@@ -344,6 +376,8 @@ public struct BatteryDrainState: Codable, Equatable, Sendable {
         try c.encode(dropCount, forKey: .dropCount)
         try c.encodeIfPresent(cachedRemainingSeconds, forKey: .cachedRemainingSeconds)
         try c.encodeIfPresent(lastEstimateUpdatedAt, forKey: .lastEstimateUpdatedAt)
+        try c.encodeIfPresent(pendingDropLevel, forKey: .pendingDropLevel)
+        try c.encode(pendingDropActiveSeconds, forKey: .pendingDropActiveSeconds)
         try c.encodeIfPresent(pendingChargeLevel, forKey: .pendingChargeLevel)
         try c.encode(pendingChargeActiveSeconds, forKey: .pendingChargeActiveSeconds)
         try c.encodeIfPresent(dailyAnchorLevel, forKey: .dailyAnchorLevel)
@@ -368,6 +402,8 @@ public struct BatteryDrainState: Codable, Equatable, Sendable {
         lhs.dropCount == rhs.dropCount &&
         lhs.cachedRemainingSeconds == rhs.cachedRemainingSeconds &&
         lhs.lastEstimateUpdatedAt == rhs.lastEstimateUpdatedAt &&
+        lhs.pendingDropLevel == rhs.pendingDropLevel &&
+        lhs.pendingDropActiveSeconds == rhs.pendingDropActiveSeconds &&
         lhs.pendingChargeLevel == rhs.pendingChargeLevel &&
         lhs.pendingChargeActiveSeconds == rhs.pendingChargeActiveSeconds &&
         lhs.dailyAnchorLevel == rhs.dailyAnchorLevel &&
@@ -422,7 +458,8 @@ public struct BatteryDrainState: Codable, Equatable, Sendable {
         at now: Date,
         powerSource: PowerSource,
         staleTTL: TimeInterval = BatteryDrainState.defaultStaleTTL,
-        calendar: Calendar = .current
+        calendar: Calendar = .current,
+        onEvent: ((BatteryDrainTransition) -> Void)? = nil
     ) -> Bool {
         guard (1...100).contains(level) else { return false }
 
@@ -431,7 +468,11 @@ public struct BatteryDrainState: Codable, Equatable, Sendable {
         let oldDailyDays = cachedRealWorldDays
         let oldDailyRate = emaDailyDrainPerDay
 
+        let hadEstimateBeforePrune = (emaDrainRatePerHour != nil || emaDailyDrainPerDay != nil)
         pruneIfStale(now: now, ttl: staleTTL)
+        if hadEstimateBeforePrune && emaDrainRatePerHour == nil && emaDailyDrainPerDay == nil {
+            onEvent?(BatteryDrainTransition(event: "stale_pruned"))
+        }
 
         // Compute valid active time delta once (reused by both drain estimator & daily usage tracker).
         let validDt: Double
@@ -455,12 +496,14 @@ public struct BatteryDrainState: Codable, Equatable, Sendable {
             anchorLevel = level
             anchorIsExactEdge = false
             accumulatedActiveSeconds = 0
+            pendingDropLevel = nil
+            pendingDropActiveSeconds = 0
             pendingChargeLevel = nil
             pendingChargeActiveSeconds = 0
             if emaDrainRatePerHour != nil {
                 recomputeContinuousEstimate(for: level, at: now)
             }
-            updateDailyEstimator(level: level, at: now, levelJustDropped: false)
+            updateDailyEstimator(level: level, at: now, levelJustDropped: false, onEvent: onEvent)
             return didVisibleEstimateChange(
                 oldRemaining: oldRemaining,
                 oldRate: oldRate,
@@ -469,10 +512,11 @@ public struct BatteryDrainState: Codable, Equatable, Sendable {
             )
         }
 
-        // Plan B: Handle wireless rises before normal active accumulation.
+        // Handle large/moderate wireless rises before normal active accumulation.
         if level >= anchor + Self.immediateChargeMinRise {
             // Large jump (>= +15%): definitely charged or swapped battery -> reset immediately.
             resetDrainModelsPreservingUsage(anchorLevel: level, at: now)
+            onEvent?(BatteryDrainTransition(event: "charge_immediate_reset", note: "rise=+\(level - anchor)"))
             return didVisibleEstimateChange(
                 oldRemaining: oldRemaining,
                 oldRate: oldRate,
@@ -482,20 +526,26 @@ public struct BatteryDrainState: Codable, Equatable, Sendable {
         }
 
         if level >= anchor + Self.pendingChargeMinRise {
-            // Moderate wireless rise (+3%..+14%): hold in pending state until sustained >= 10m active use
-            // so resting lithium voltage rebounds (even 15m+ idle before collapsing on keypress) never
-            // wipe learned models.
+            // Moderate wireless rise (+10%..+14%): hold in pending state until sustained >= 10m active use
+            // so resting lithium voltage rebounds never wipe learned models.
+            if pendingDropLevel != nil {
+                pendingDropLevel = nil
+                pendingDropActiveSeconds = 0
+                onEvent?(BatteryDrainTransition(event: "drop_rebounded", note: "rebound_to=\(level)"))
+            }
             if let peak = pendingChargeLevel {
                 pendingChargeLevel = max(peak, level)
                 pendingChargeActiveSeconds += validDt
             } else {
                 pendingChargeLevel = level
                 pendingChargeActiveSeconds = 0
+                onEvent?(BatteryDrainTransition(event: "charge_pending", note: "rise=+\(level - anchor)"))
             }
 
             if pendingChargeActiveSeconds >= Self.pendingChargeConfirmActiveSeconds {
                 // Confirmed genuine charge! Clear old drain models; UI shows "统计耗电中" until first drop.
                 resetDrainModelsPreservingUsage(anchorLevel: level, at: now)
+                onEvent?(BatteryDrainTransition(event: "charge_confirmed_reset", note: "rise=+\(level - anchor)"))
             }
             return didVisibleEstimateChange(
                 oldRemaining: oldRemaining,
@@ -505,40 +555,94 @@ public struct BatteryDrainState: Codable, Equatable, Sendable {
             )
         }
 
-        // Level is < anchor + 3%: any earlier pending rise collapsed -> confirmed voltage rebound!
+        // Level is < anchor + pendingChargeMinRise: any earlier pending rise collapsed -> voltage rebound!
         if pendingChargeLevel != nil {
             pendingChargeLevel = nil
             pendingChargeActiveSeconds = 0
+            onEvent?(BatteryDrainTransition(event: "charge_cancelled", note: "collapsed_to=\(level)"))
         }
 
         accumulatedActiveSeconds += validDt
         var levelJustDropped = false
 
         if level < anchor {
-            levelJustDropped = true
-            let delta = Double(anchor - level)
+            let intDelta = anchor - level
+            let delta = Double(intDelta)
             let requiredSeconds = delta * Self.minDropIntervalPerPercentSeconds
-            if accumulatedActiveSeconds >= requiredSeconds {
-                let dtHours = accumulatedActiveSeconds / 3600.0
-                let rawRate = delta / dtHours
-                if rawRate <= Self.maxPlausibleSingleDropRatePerHour {
-                    let clampedRate = min(Self.maxDrainRatePerHour, max(Self.minDrainRatePerHour, rawRate))
-                    incorporateActiveDropRate(clampedRate)
-                    dropCount += 1
-                    anchorIsExactEdge = true
-                } else {
-                    anchorIsExactEdge = false
-                }
-            } else {
-                anchorIsExactEdge = false
-            }
-            anchorLevel = level
-            accumulatedActiveSeconds = 0
-            recomputeContinuousEstimate(for: level, at: now)
-        }
-        // Unchanged level (level == anchor) or tiny +1..2% bounce: zero extra work.
+            let dtHours = accumulatedActiveSeconds / 3600.0
+            let rawRate = dtHours > 0 ? (delta / dtHours) : Double.infinity
+            let isSuspiciousDrop =
+                (intDelta >= Self.pendingDropMultiPercentThreshold) ||
+                (accumulatedActiveSeconds < requiredSeconds) ||
+                (rawRate > Self.maxPlausibleSingleDropRatePerHour)
 
-        updateDailyEstimator(level: level, at: now, levelJustDropped: levelJustDropped)
+            if !isSuspiciousDrop {
+                // Normal -1% drop with plausible interval -> commit immediately.
+                pendingDropLevel = nil
+                pendingDropActiveSeconds = 0
+                levelJustDropped = true
+                let clampedRate = min(Self.maxDrainRatePerHour, max(Self.minDrainRatePerHour, rawRate))
+                incorporateActiveDropRate(clampedRate)
+                dropCount += 1
+                anchorIsExactEdge = true
+                anchorLevel = level
+                accumulatedActiveSeconds = 0
+                recomputeContinuousEstimate(for: level, at: now)
+                onEvent?(BatteryDrainTransition(event: "drop_accepted", rawRatePerHour: rawRate, note: "delta=-1"))
+            } else {
+                // Suspicious drop (>= -2%, too fast, or implausible rate): hold anchorLevel unchanged
+                // until sustained for 5 min of active usage so transient voltage sags (e.g. 56% -> 53% -> 56%)
+                // never drag down anchorLevel or trigger a subsequent false charge reset on rebound.
+                if let existingPending = pendingDropLevel {
+                    pendingDropLevel = min(existingPending, level)
+                    pendingDropActiveSeconds += validDt
+                } else {
+                    pendingDropLevel = level
+                    pendingDropActiveSeconds = 0
+                    onEvent?(BatteryDrainTransition(
+                        event: "drop_pending",
+                        rawRatePerHour: rawRate.isFinite ? rawRate : nil,
+                        note: "delta=-\(intDelta)"
+                    ))
+                }
+
+                if pendingDropActiveSeconds >= Self.pendingDropConfirmActiveSeconds {
+                    levelJustDropped = true
+                    if accumulatedActiveSeconds >= requiredSeconds && rawRate <= Self.maxPlausibleSingleDropRatePerHour {
+                        let clampedRate = min(Self.maxDrainRatePerHour, max(Self.minDrainRatePerHour, rawRate))
+                        incorporateActiveDropRate(clampedRate)
+                        dropCount += 1
+                        anchorIsExactEdge = true
+                        onEvent?(BatteryDrainTransition(
+                            event: "drop_confirmed",
+                            rawRatePerHour: rawRate,
+                            note: "delta=-\(intDelta)"
+                        ))
+                    } else {
+                        anchorIsExactEdge = false
+                        onEvent?(BatteryDrainTransition(
+                            event: "drop_rejected",
+                            rawRatePerHour: rawRate.isFinite ? rawRate : nil,
+                            note: "delta=-\(intDelta)"
+                        ))
+                    }
+                    anchorLevel = level
+                    accumulatedActiveSeconds = 0
+                    pendingDropLevel = nil
+                    pendingDropActiveSeconds = 0
+                    recomputeContinuousEstimate(for: level, at: now)
+                }
+            }
+        } else if pendingDropLevel != nil {
+            // Rebounded back to >= anchor before pending drop confirmed -> transient voltage dip discarded!
+            let dippedTo = pendingDropLevel ?? level
+            pendingDropLevel = nil
+            pendingDropActiveSeconds = 0
+            onEvent?(BatteryDrainTransition(event: "drop_rebounded", note: "dip=\(dippedTo)_to=\(level)"))
+        }
+        // Unchanged level (level == anchor) or +1..+9% bounce: zero extra work.
+
+        updateDailyEstimator(level: level, at: now, levelJustDropped: levelJustDropped, onEvent: onEvent)
 
         return didVisibleEstimateChange(
             oldRemaining: oldRemaining,
@@ -754,6 +858,8 @@ public struct BatteryDrainState: Codable, Equatable, Sendable {
         self.dropCount = 0
         self.cachedRemainingSeconds = nil
         self.lastEstimateUpdatedAt = now
+        self.pendingDropLevel = nil
+        self.pendingDropActiveSeconds = 0
         self.pendingChargeLevel = nil
         self.pendingChargeActiveSeconds = 0
         self.dailyAnchorLevel = anchorLevel
@@ -807,7 +913,12 @@ public struct BatteryDrainState: Codable, Equatable, Sendable {
         return (comps.year ?? 0) * 10_000 + (comps.month ?? 0) * 100 + (comps.day ?? 0)
     }
 
-    private mutating func updateDailyEstimator(level: Int, at now: Date, levelJustDropped: Bool) {
+    private mutating func updateDailyEstimator(
+        level: Int,
+        at now: Date,
+        levelJustDropped: Bool,
+        onEvent: ((BatteryDrainTransition) -> Void)? = nil
+    ) {
         guard let dAnchor = dailyAnchorLevel, let dDate = dailyAnchorDate else {
             dailyAnchorLevel = level
             dailyAnchorDate = now
@@ -843,6 +954,10 @@ public struct BatteryDrainState: Codable, Equatable, Sendable {
             dailyAnchorLevel = level
             dailyAnchorDate = now
             recomputeDailyEstimate(for: level, at: now)
+            onEvent?(BatteryDrainTransition(
+                event: "daily_rollover",
+                note: String(format: "drop=%.0f_elapsedH=%.1f_rawDaily=%.2f", drop, elapsed / 3600.0, rawDailyRate)
+            ))
         } else if levelJustDropped, emaDailyDrainPerDay != nil {
             recomputeDailyEstimate(for: level, at: now)
         }

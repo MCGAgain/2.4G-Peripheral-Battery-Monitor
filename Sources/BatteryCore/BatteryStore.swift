@@ -99,6 +99,7 @@ public final class BatteryStore {
     private let historyRetentionInterval: TimeInterval
     private let drainStateTTL: TimeInterval
     private let alertEvaluator = LowBatteryEvaluator()
+    private let diagnosticLogger: BatteryDiagnosticLogger?
 
     private var records: [String: DeviceRecord] = [:]
     private var _layout: MenuBarLayout
@@ -122,6 +123,7 @@ public final class BatteryStore {
         sampleMinInterval: TimeInterval = 300,
         historyRetentionInterval: TimeInterval = 24 * 3600,
         drainStateTTL: TimeInterval = BatteryDrainState.defaultStaleTTL,
+        diagnosticLogger: BatteryDiagnosticLogger? = nil,
         now: Date = Date()
     ) {
         self.defaults = defaults
@@ -129,6 +131,8 @@ public final class BatteryStore {
         self.sampleMinInterval = sampleMinInterval
         self.historyRetentionInterval = max(60, historyRetentionInterval)
         self.drainStateTTL = max(60, drainStateTTL)
+        self.diagnosticLogger = diagnosticLogger
+        diagnosticLogger?.pruneOldLogs(relativeTo: now)
 
         if let rawLayout = defaults.string(forKey: Keys.layout),
            let parsedLayout = MenuBarLayout(rawValue: rawLayout) {
@@ -502,12 +506,18 @@ public final class BatteryStore {
                     // Receiver is still plugged in, but device slot didn't report online -> asleep (preserve level).
                     if record.state != .asleep {
                         record.state = .asleep
+                        logDiagnosticLocked(record: record, event: "state_changed", at: date, note: "\(before.state.rawValue)->asleep")
                     }
                     record.drainState.pauseTracking()
                 } else {
                     // Receiver physically unplugged -> disconnected with no live reading.
-                    record.state = .disconnected
-                    record.level = nil
+                    if record.state != .disconnected {
+                        record.state = .disconnected
+                        record.level = nil
+                        logDiagnosticLocked(record: record, event: "state_changed", at: date, note: "\(before.state.rawValue)->disconnected")
+                    } else {
+                        record.level = nil
+                    }
                     record.drainState.pauseTracking()
                 }
             }
@@ -515,6 +525,7 @@ public final class BatteryStore {
                !activeWiredKeys.contains(wiredKey) && !attachedReceiverKeys.contains(wiredKey) {
                 record.wiredReceiverKey = nil
                 record.wiredLevel = nil
+                logDiagnosticLocked(record: record, event: "wired_charge_end", at: date, note: "usb_detached")
             }
             if hasMeaningfulSnapshotChange(from: before, to: record.snapshot) {
                 didChange = true
@@ -560,9 +571,17 @@ public final class BatteryStore {
 
         switch item.reading {
         case .online(let level):
+            let previousState = record.state
             record.state = .online
             record.level = level
             record.lastUpdated = date
+
+            if previousState != .online {
+                logDiagnosticLocked(record: record, event: "state_changed", at: date, previousLevel: previousLevel, note: "\(previousState.rawValue)->online")
+            }
+            if previousLevel != level {
+                logDiagnosticLocked(record: record, event: "level_changed", at: date, previousLevel: previousLevel)
+            }
 
             if record.wiredReceiverKey != nil {
                 record.drainState.pauseTracking()
@@ -575,6 +594,9 @@ public final class BatteryStore {
                     record.preWiredLevel = nil
                     if let baseLevel, level > baseLevel {
                         record.drainState.resetAll(anchorLevel: level, at: date)
+                        logDiagnosticLocked(record: record, event: "wired_charge_reset", at: date, previousLevel: baseLevel, note: "gain=+\(level - baseLevel)")
+                    } else {
+                        logDiagnosticLocked(record: record, event: "wired_charge_end", at: date, previousLevel: baseLevel, note: "no_gain")
                     }
                 }
                 if desc.powerSource == .replaceableBattery {
@@ -583,6 +605,7 @@ public final class BatteryStore {
                         record.history = [BatterySample(timestamp: date, level: level)]
                         record.drainState.resetAll(anchorLevel: level, at: date)
                         alertEvaluator.reset(deviceID: desc.id)
+                        logDiagnosticLocked(record: record, event: "battery_swap_reset", at: date, previousLevel: prev, note: "jump=+\(level - prev)")
                         emittedSwap = BatteryReplacedEvent(
                             deviceID: desc.id,
                             deviceName: desc.name,
@@ -591,21 +614,31 @@ public final class BatteryStore {
                         )
                     } else {
                         appendHistoryIfNeeded(&record.history, level: level, at: date)
+                        var transitions: [BatteryDrainTransition] = []
                         record.drainState.recordOnline(
                             level: level,
                             at: date,
                             powerSource: desc.powerSource,
-                            staleTTL: drainStateTTL
+                            staleTTL: drainStateTTL,
+                            onEvent: diagnosticLogger != nil ? { transitions.append($0) } : nil
                         )
+                        for t in transitions {
+                            logDiagnosticLocked(record: record, event: t.event, at: date, previousLevel: previousLevel, rawRatePerHour: t.rawRatePerHour, note: t.note)
+                        }
                     }
                 } else {
                     appendHistoryIfNeeded(&record.history, level: level, at: date)
+                    var transitions: [BatteryDrainTransition] = []
                     record.drainState.recordOnline(
                         level: level,
                         at: date,
                         powerSource: desc.powerSource,
-                        staleTTL: drainStateTTL
+                        staleTTL: drainStateTTL,
+                        onEvent: diagnosticLogger != nil ? { transitions.append($0) } : nil
                     )
+                    for t in transitions {
+                        logDiagnosticLocked(record: record, event: t.event, at: date, previousLevel: previousLevel, rawRatePerHour: t.rawRatePerHour, note: t.note)
+                    }
                 }
             }
 
@@ -616,14 +649,22 @@ public final class BatteryStore {
             )
 
         case .onlinePendingLevel:
+            let previousState = record.state
             record.state = .online
+            if previousState != .online {
+                logDiagnosticLocked(record: record, event: "state_changed", at: date, previousLevel: previousLevel, note: "\(previousState.rawValue)->online_pending")
+            }
 
         case .wiredCharging:
             record.drainState.pauseTracking()
 
         case .asleep:
+            let previousState = record.state
             record.state = .asleep
             record.drainState.pauseTracking()
+            if previousState != .asleep {
+                logDiagnosticLocked(record: record, event: "state_changed", at: date, previousLevel: previousLevel, note: "\(previousState.rawValue)->asleep")
+            }
 
         case .notReady, .ignored:
             break
@@ -669,6 +710,7 @@ public final class BatteryStore {
 
         var record = target
         let before = record.snapshot
+        let wasWired = (record.wiredReceiverKey != nil)
         if !record.hadWiredChargingSession {
             record.preWiredLevel = record.level
             record.hadWiredChargingSession = true
@@ -680,6 +722,9 @@ public final class BatteryStore {
         if let wiredLevel {
             record.level = wiredLevel
             appendHistoryIfNeeded(&record.history, level: wiredLevel, at: date)
+        }
+        if !wasWired {
+            logDiagnosticLocked(record: record, event: "wired_charge_start", at: date, previousLevel: record.preWiredLevel, note: desc.receiverKey)
         }
         records[record.descriptor.id] = record
         return hasMeaningfulSnapshotChange(from: before, to: record.snapshot)
@@ -704,17 +749,24 @@ public final class BatteryStore {
         var clearedWiredAttachment = false
 
         lock.lock()
+        let now = Date()
         for (id, var record) in records {
             let before = record.snapshot
             if record.descriptor.receiverKey == key {
-                record.state = .disconnected
-                record.level = nil
+                if record.state != .disconnected {
+                    record.state = .disconnected
+                    record.level = nil
+                    logDiagnosticLocked(record: record, event: "state_changed", at: now, note: "\(before.state.rawValue)->disconnected")
+                } else {
+                    record.level = nil
+                }
                 record.drainState.pauseTracking()
             }
             if record.wiredReceiverKey == key {
                 record.wiredReceiverKey = nil
                 record.wiredLevel = nil
                 clearedWiredAttachment = true
+                logDiagnosticLocked(record: record, event: "wired_charge_end", at: now, note: "usb_unplugged")
             }
             if record.snapshot != before {
                 records[id] = record
@@ -849,6 +901,37 @@ public final class BatteryStore {
                 drainState: drainState
             )
         }
+    }
+
+    private func logDiagnosticLocked(
+        record: DeviceRecord,
+        event: String,
+        at date: Date,
+        previousLevel: Int? = nil,
+        rawRatePerHour: Double? = nil,
+        note: String? = nil
+    ) {
+        guard let diagnosticLogger else { return }
+        let stateLabel = (record.wiredReceiverKey != nil) ? "wired_charging" : record.state.rawValue
+        diagnosticLogger.log(
+            deviceID: record.descriptor.id,
+            deviceName: record.descriptor.name,
+            event: event,
+            at: date,
+            level: record.wiredLevel ?? record.level,
+            previousLevel: previousLevel,
+            state: stateLabel,
+            anchorLevel: record.drainState.anchorLevel,
+            accumulatedActiveSeconds: record.drainState.accumulatedActiveSeconds,
+            pendingDropLevel: record.drainState.pendingDropLevel,
+            pendingDropActiveSeconds: record.drainState.pendingDropLevel != nil ? record.drainState.pendingDropActiveSeconds : nil,
+            pendingChargeLevel: record.drainState.pendingChargeLevel,
+            pendingChargeActiveSeconds: record.drainState.pendingChargeLevel != nil ? record.drainState.pendingChargeActiveSeconds : nil,
+            rawRatePerHour: rawRatePerHour,
+            emaDrainRatePerHour: record.drainState.emaDrainRatePerHour,
+            emaDailyDrainPerDay: record.drainState.emaDailyDrainPerDay,
+            note: note
+        )
     }
 
     private func saveCachedDevicesLocked() {
